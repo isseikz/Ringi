@@ -1,0 +1,11 @@
+{
+  "name": "@ringi/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "^2.1.5",
+    "@ringi/core": "*",
+    "hono": "^4.13.13",
+    "yaml": "^2.9.1"
+  }
+}

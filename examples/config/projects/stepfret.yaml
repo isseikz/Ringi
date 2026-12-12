@@ -1,0 +1,27 @@
+# ~/.ringi/projects/stepfret.yaml — 部ごとの設定（PMからは書き込めない場所に置く）
+project: stepfret
+display_name: Stepfret部
+repo_path: /home/user/dev/stepfret
+pm:
+  cli: claude
+  model: opus
+  persona: tachibana
+  allow_tools: ["Read", "Edit", "Write", "Bash(npm test:*)", "Bash(git:*)"]
+git:
+  base_branch: main
+  pull_request: true
+delegation:
+  default: local-qwen
+  by_kind: { explore: haiku, implement: local-qwen, review: haiku }
+  fallback:
+    - when: { worker: local-qwen, queue_eta_s_over: 600 }
+      to: gemini-flash
+stall_timeout_min: 30
+milestones:   # GitHub Milestone と同じ項目
+  - number: 1
+    title: "MVP: 声部別再生"
+    due_on: "2026-11-30T00:00:00Z"
+    state: open
+work_items:   # GitHub Issue 相当。進捗率＝closed / total
+  - { title: alphaTex パーサ, milestone: 1, state: closed }
+  - { title: 再生エンジン,    milestone: 1, state: open }

@@ -1,0 +1,5 @@
+# ~/.ringi/workers.yaml — 全部署共通のワーカー定義（キューはワーカーごとに1本）
+workers:
+  local-qwen:   { runner: opencode, model: strata/qwen3.8-flash-next-iq3_s, max_parallel: 1, billing: internal }
+  haiku:        { runner: claude,   model: haiku,                           max_parallel: 3, billing: contractor }
+  gemini-flash: { runner: agy,      model: gemini-3.8-flash,                max_parallel: 2, billing: contractor }

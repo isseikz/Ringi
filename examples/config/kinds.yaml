@@ -1,0 +1,28 @@
+# ~/.ringi/kinds.yaml — 全部署共通の種類（課）の定義
+kinds:
+  explore:
+    description: コードや資料を読んで調べ、報告する。ファイルは変更しない
+    examples: ["〇〇の呼び出し元を洗い出す", "ライブラリの使い方を調べる"]
+    permissions: read_only
+    requires: []
+    display_name: { ja: 企画課, en: Planning Section }
+    persona: planning
+  implement:
+    description: 指定範囲のコードを変更し、テストで検証する
+    examples: ["〇〇関数を追加しユニットテストを書く"]
+    permissions: write_scoped
+    requires: [acceptance.test_command, scope.paths]
+    display_name: { ja: 開発課, en: Development Section }
+    persona: development
+  review:
+    description: 差分を読み、問題点を指摘する。変更はしない
+    examples: ["feature/x の差分をレビューする"]
+    permissions: read_only
+    requires: [target_branch]
+    display_name: { ja: 品質管理課, en: Quality Control Section }
+    persona: qc
+  other:
+    description: 上のどれにも当てはまらない
+    permissions: read_only
+    requires: []
+    display_name: { ja: 庶務課, en: General Affairs }
