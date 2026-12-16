@@ -48,7 +48,7 @@ function mockDoState(): { state: DoStateLike; close(): void; getAlarm(): number 
       },
     },
     transactionSync<T>(fn: () => T): T {
-      if (raw.isTransaction) return fn();
+      if (raw.isTransaction) throw new Error("transactionSync() cannot be called recursively");
       raw.exec("BEGIN IMMEDIATE");
       try {
         const res = fn();
@@ -223,6 +223,21 @@ test("RingiPlaneDO：DO SQLite 上で部作成・認証・招待・Runner WS 認
     }),
   }));
   assert.equal(createRes.status, 200);
+
+  // 伝言メモ預け入れ＋部開始（handleEvent → launchRun → takeInjections の入れ子 tx が DO 上で成功すること）
+  const memoRes = await doObj.fetch(new Request("https://ringi.example.com/api/projects/rpg/memos", {
+    method: "POST",
+    headers: { "x-ringi-user-email": "owner@example.com", "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "企画案を作って" }),
+  }));
+  assert.equal(memoRes.status, 200);
+
+  const startRes = await doObj.fetch(new Request("https://ringi.example.com/api/projects/rpg/control", {
+    method: "POST",
+    headers: { "x-ringi-user-email": "owner@example.com", "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "start" }),
+  }));
+  assert.equal(startRes.status, 200);
 
   // alarm が登録され、alarm() 呼び出しで例外なく tick が回る
   assert.ok(m.getAlarm() !== null);

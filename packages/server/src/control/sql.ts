@@ -23,8 +23,8 @@ export interface SqlDatabase {
 
 /** BEGIN IMMEDIATE → fn → COMMIT。例外時は ROLLBACK して投げ直す。入れ子は外側に従う */
 export function tx<T>(db: SqlDatabase, fn: () => T): T {
-  if (db.transaction) return db.transaction(fn);
   if (db.isTransaction) return fn();
+  if (db.transaction) return db.transaction(fn);
   db.exec("BEGIN IMMEDIATE");
   try {
     const r = fn();
