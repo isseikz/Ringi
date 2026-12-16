@@ -238,7 +238,7 @@ test("claude build: 再開・write_scoped・MCP ありは args 完全一致で m
 });
 
 // ケース13
-test("agy build: 再開・MCP あり・allowRingiMcp は args 完全一致。settings の allow 末尾は mcp(ringi/*)、mcp_config のキーは serverUrl", () => {
+test("agy build: 再開・MCP あり・allowRingiMcp は --settings 付きで args 完全一致。settings の allow に Ringi MCP 6本＋ワイルドカード、mcp_config に serverUrl と url", () => {
   const cl = ADAPTERS.agy.build(specOf({
     resumeSessionId: "sess-abc",
     permissions: { mode: "read_only", writePaths: [], allowTools: [], allowRingiMcp: true },
@@ -247,13 +247,23 @@ test("agy build: 再開・MCP あり・allowRingiMcp は args 完全一致。set
   assert.equal(cl.cmd, "agy");
   assert.deepEqual(cl.args, [
     "-p", "PROMPT", "--output-format", "stream-json", "--model", "test-model",
+    "--settings", "/work/repo/.agents/settings.json",
     "--conversation", "sess-abc",
   ]);
   assert.equal(cl.files.length, 2);
   const settings = cl.files.find((f: { path: string; content: string }) => f.path === "/work/repo/.agents/settings.json");
   assert.ok(settings, "settings.json がある");
   const s = JSON.parse(settings.content) as { permissions: { allow: string[] } };
-  assert.deepEqual(s.permissions.allow, ["read_file(*)", "mcp(ringi/*)"]);
+  assert.deepEqual(s.permissions.allow, [
+    "read_file(*)",
+    "mcp(ringi/*)",
+    "mcp(ringi/report_progress)",
+    "mcp(ringi/escalate)",
+    "mcp(ringi/get_precedents)",
+    "mcp(ringi/finish_run)",
+    "mcp(ringi/delegate)",
+    "mcp(ringi/get_delegation)",
+  ]);
   const mcpCfg = cl.files.find((f: { path: string; content: string }) => f.path === "/work/repo/.agents/mcp_config.json");
   assert.ok(mcpCfg, "mcp_config.json がある");
   const m = JSON.parse(mcpCfg.content) as {

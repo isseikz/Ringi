@@ -63,8 +63,19 @@ function parseLine(line: string, ctx: ParseContext): RunEvent[] {
   }
 }
 
+const RINGI_MCP_ALLOW = [
+  "mcp(ringi/*)",
+  "mcp(ringi/report_progress)",
+  "mcp(ringi/escalate)",
+  "mcp(ringi/get_precedents)",
+  "mcp(ringi/finish_run)",
+  "mcp(ringi/delegate)",
+  "mcp(ringi/get_delegation)",
+];
+
 function build(spec: RunSpec): CommandLine {
-  const args = ["-p", spec.prompt, "--output-format", "stream-json", "--model", spec.model];
+  const settingsPath = `${spec.cwd}/.agents/settings.json`;
+  const args = ["-p", spec.prompt, "--output-format", "stream-json", "--model", spec.model, "--settings", settingsPath];
   if (spec.resumeSessionId !== undefined) args.push("--conversation", spec.resumeSessionId);
   const allow: string[] = ["read_file(*)"];
   if (spec.permissions.mode === "write_scoped") {
@@ -74,10 +85,10 @@ function build(spec: RunSpec): CommandLine {
     }
   }
   allow.push(...spec.permissions.allowTools);
-  if (spec.permissions.allowRingiMcp) allow.push("mcp(ringi/*)");
+  if (spec.permissions.allowRingiMcp) allow.push(...RINGI_MCP_ALLOW);
   const files: { path: string; content: string }[] = [
     {
-      path: `${spec.cwd}/.agents/settings.json`,
+      path: settingsPath,
       content: JSON.stringify({ permissions: { allow } }, null, 2),
     },
   ];
@@ -85,7 +96,13 @@ function build(spec: RunSpec): CommandLine {
     files.push({
       path: `${spec.cwd}/.agents/mcp_config.json`,
       content: JSON.stringify({
-        mcpServers: { ringi: { serverUrl: spec.mcp.url, headers: { Authorization: `Bearer ${spec.mcp.token}` } } },
+        mcpServers: {
+          ringi: {
+            url: spec.mcp.url,
+            serverUrl: spec.mcp.url,
+            headers: { Authorization: `Bearer ${spec.mcp.token}` },
+          },
+        },
       }, null, 2),
     });
   }

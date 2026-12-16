@@ -14,7 +14,8 @@
   const workerIds = $derived(Object.keys(workers.data?.workers ?? {}).sort());
 
   // Ringi の共通の流れ（ADR-043・044）で部長が使うもの
-  const BASE_TOOLS = ["Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git merge:*)"];
+  const CLAUDE_BASE_TOOLS = ["Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git merge:*)"];
+  const AGY_BASE_TOOLS = ["write_file(*)", "command(git add)", "command(git commit)", "command(git merge)"];
 
   let repo = $state("");
   let id = $state("");
@@ -70,11 +71,13 @@
     e.preventDefault();
     if (!ready) return;
     busy = true;
+    const baseTools = cli === "agy" ? AGY_BASE_TOOLS : CLAUDE_BASE_TOOLS;
+    const pushTool = cli === "agy" ? "command(git push)" : "Bash(git push:*)";
     const cfg = {
       project: id,
       display_name: name.trim(),
       repo_path: repo.trim().replace(/\/+$/, ""),
-      pm: { cli, model: model.trim(), allow_tools: push ? [...BASE_TOOLS, "Bash(git push:*)"] : BASE_TOOLS },
+      pm: { cli, model: model.trim(), allow_tools: push ? [...baseTools, pushTool] : baseTools },
       git: { base_branch: base.trim(), pull_request: false, merge_approval: mergeApproval },
       approval_policy: approvalPolicy,
       ...(setup.trim() ? { worktree_setup: setup.trim() } : {}),
