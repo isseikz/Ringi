@@ -709,6 +709,41 @@ export class ControlPlane implements ExecutionSink, ToolHost {
     this.dispatchJobs();
   }
 
+  /**
+   * ランナー接続時（hello）に、DB 上は実行中だが実際にはランナーに存在しないランを整理・再起動する。
+   * ランナー未接続時に「開始」や「停止」が押されて取り残されたランの詰まりを防ぐ。
+   */
+  reconcileRunnerRuns(activeRunIds: readonly string[]): void {
+    const alive = new Set(activeRunIds);
+    const rows = this.db.prepare(
+      "SELECT r.id, r.project_id, r.pid, r.interrupt_reason, p.state, p.session_id" +
+        " FROM runs AS r JOIN projects AS p ON p.id = r.project_id" +
+        " WHERE r.ended_at IS NULL ORDER BY r.started_at ASC",
+    ).all() as {
+      id: string;
+      project_id: string;
+      pid: number | null;
+      interrupt_reason: "user" | "stall" | null;
+      state: ProjectState;
+      session_id: string | null;
+    }[];
+    const now = this.clock.now();
+    for (const r of rows) {
+      if (alive.has(r.id)) continue;
+      if (r.pid === null && r.interrupt_reason === null && r.state === "running") {
+        // ランナー未接続時に開始されて未起動のまま残っていたラン → 閉じて即座に新しいランを起動する
+        tx(this.db, () => {
+          this.db.prepare("UPDATE runs SET ended_at = ? WHERE id = ?").run(now, r.id);
+          this.launchRun(r.project_id, r.session_id ? "resume" : "new", r.session_id ? "continue" : null);
+        });
+        this.commitSideEffects();
+      } else {
+        this.runExited(r.id, null, { kind: "ok" });
+      }
+    }
+    this.dispatchJobs();
+  }
+
   // ── 内部 ─────────────────────────────────────────────
 
   private projectRow(id: string): ProjectRow | undefined {
@@ -891,6 +926,9 @@ export class ControlPlane implements ExecutionSink, ToolHost {
       // 停止はセッションを切り、待ち・実行中ジョブを取り消す（§2-26）。保留中の起動も捨てる
       this.pendingLaunches.delete(projectId);
       this.db.prepare("UPDATE projects SET session_id = NULL WHERE id = ?").run(projectId);
+      // まだランナー上でプロセス起動されていないラン（pid IS NULL）はその場で閉じる
+      this.db.prepare("UPDATE runs SET ended_at = ? WHERE project_id = ? AND ended_at IS NULL AND pid IS NULL")
+        .run(now, projectId);
       const jobs = this.db.prepare(
         "SELECT id, worker, status FROM jobs WHERE project_id = ? AND status IN ('queued', 'running')",
       ).all(projectId) as { id: string; worker: string; status: string }[];

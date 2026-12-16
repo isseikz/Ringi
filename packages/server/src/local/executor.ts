@@ -80,6 +80,11 @@ export class LocalExecutor implements Executor {
     }
   }
 
+  /** 実行中の PM ラン ID 一覧（Runner 接続時の整合性確認用） */
+  activeRunIds(): string[] {
+    return [...this.runs.keys()];
+  }
+
   /** 実行中の全部の処理が終わるまで待つ（テスト用） */
   async idle(): Promise<void> {
     while (this.inFlight.size > 0) {
@@ -131,7 +136,10 @@ export class LocalExecutor implements Executor {
   private async runPm(cmd: PmRunCmd): Promise<void> {
     const { home, sink, config, local } = this.deps;
     const project = config.project(cmd.projectId);
-    if (!project) return;
+    if (!project) {
+      sink.runExited(cmd.runId, null, { kind: "crash", message: `project config not found on runner: ${cmd.projectId}` });
+      return;
+    }
     const runner = project.pm.cli;
     const adapter = this.deps.adapters[runner];
     const runDir = join(home, "run", cmd.runId);

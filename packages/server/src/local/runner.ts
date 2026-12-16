@@ -108,14 +108,25 @@ export async function startLocalRunner(opts: LocalRunnerOptions): Promise<LocalR
   };
 
   const sink: ExecutionSink = {
-    runStarted: (runId: string, pid: number) => sendClient({ type: "sink", method: "runStarted", args: [runId, pid] }),
+    runStarted: (runId: string, pid: number) => {
+      opts.onLog?.(`PM started: ${runId} (pid=${pid})`);
+      sendClient({ type: "sink", method: "runStarted", args: [runId, pid] });
+    },
     runEvents: (runId: string, events: RunEvent[]) => sendClient({ type: "sink", method: "runEvents", args: [runId, events] }),
-    runExited: (runId: string, exitCode: number | null, exit: ExitClass) =>
-      sendClient({ type: "sink", method: "runExited", args: [runId, exitCode, exit] }),
-    jobStarted: (jobId: string, pid: number, worktreePath: string, branch?: string) =>
-      sendClient({ type: "sink", method: "jobStarted", args: [jobId, pid, worktreePath, branch] }),
+    runExited: (runId: string, exitCode: number | null, exit: ExitClass) => {
+      const detail = exit.kind === "crash" ? ` (${exit.message})` : "";
+      opts.onLog?.(`PM exited: ${runId} code=${exitCode} kind=${exit.kind}${detail}`);
+      sendClient({ type: "sink", method: "runExited", args: [runId, exitCode, exit] });
+    },
+    jobStarted: (jobId: string, pid: number, worktreePath: string, branch?: string) => {
+      opts.onLog?.(`Job started: ${jobId} (pid=${pid})`);
+      sendClient({ type: "sink", method: "jobStarted", args: [jobId, pid, worktreePath, branch] });
+    },
     jobEvents: (jobId: string, events: RunEvent[]) => sendClient({ type: "sink", method: "jobEvents", args: [jobId, events] }),
-    jobFinished: (jobId: string, outcome: JobOutcome) => sendClient({ type: "sink", method: "jobFinished", args: [jobId, outcome] }),
+    jobFinished: (jobId: string, outcome: JobOutcome) => {
+      opts.onLog?.(`Job finished: ${jobId} ok=${outcome.ok}${outcome.failure ? ` failure=${outcome.failure}` : ""}${outcome.message ? ` (${outcome.message})` : ""}`);
+      sendClient({ type: "sink", method: "jobFinished", args: [jobId, outcome] });
+    },
   };
 
   // ローカル MCP プロキシ（127.0.0.1 のみ）
@@ -219,9 +230,11 @@ export async function startLocalRunner(opts: LocalRunnerOptions): Promise<LocalR
       case "config_sync": {
         config.replaceAll({ kinds: msg.kinds, workers: msg.workers, projects: msg.projects });
         tokenToProject = ensureLocalTokens(opts.home, config.projectIds());
+        opts.onLog?.(`Config synced: ${msg.projects.length} project(s) [${msg.projects.map((p) => p.project).join(", ")}]`);
         break;
       }
       case "cmd":
+        opts.onLog?.(`Received cmd: ${msg.command.type} (${msg.command.projectId})`);
         executor.execute(msg.command);
         break;
       case "mcp_response": {
@@ -249,7 +262,10 @@ export async function startLocalRunner(opts: LocalRunnerOptions): Promise<LocalR
           ? listRepos(loaded.repo_roots, config.projectIds().flatMap((id) => config.project(id) ?? []))
           : [];
         const models = discoverPmModels({ agyBin: loaded.cli.agy });
-        sendClient({ type: "hello", repos, models });
+        const activeRunIds = "activeRunIds" in executor && typeof executor.activeRunIds === "function"
+          ? (executor.activeRunIds as () => string[])()
+          : [];
+        sendClient({ type: "hello", repos, models, activeRunIds });
         while (outboundQueue.length > 0 && connected && transport) {
           transport.send(outboundQueue.shift()!);
         }

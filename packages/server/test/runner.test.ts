@@ -169,3 +169,52 @@ test("RemoteRunnerHub と LocalRunner が config_sync・cmd・sink・ローカ�
   assert.equal(plane.listRunners()[0]?.status, "offline");
   db.close();
 });
+
+test("ランナー未接続時に開始・停止された未起動ラン（pid=NULL）が、ランナー接続時の reconcile で自動解消・起動される", async () => {
+  const db = openDb(":memory:");
+  const clock = new FakeClock(START);
+  const bus = new EventBus();
+  const config = ConfigCore.fromDb(db, clock);
+  config.putProject({
+    project: "game",
+    display_name: "ゲーム部",
+    repo_path: "/tmp/game",
+    pm: { cli: "claude", model: "opus", allow_tools: [] },
+    git: { base_branch: "main", pull_request: false, merge_approval: true },
+    workers: { allow_commands: [], path: [] },
+    delegation: { default: "local-qwen", by_kind: {}, fallback: [] },
+    kinds_override: {},
+    stall_timeout_min: 30,
+    approval_policy: "important_all",
+    milestones: [],
+    work_items: [],
+  });
+  syncProjectsDb(db, config, clock);
+
+  // 1) ランナー未接続のまま「開始」→ DB に pid=NULL のランが残る
+  const hub1 = new RemoteRunnerHub();
+  const plane1 = new ControlPlane({ db, clock, config, executor: hub1, bus });
+  hub1.attachPlane(plane1);
+  plane1.control("game", "start");
+
+  // 2) DO が再起動して pendingCmds が消えた状態を再現し、そこへランナーが接続して hello(activeRunIds: [])
+  const hub2 = new RemoteRunnerHub();
+  const plane2 = new ControlPlane({ db, clock, config, executor: hub2, bus });
+  hub2.attachPlane(plane2);
+  const { runner: rInfo } = plane2.createRunner("home");
+  const sent: string[] = [];
+  hub2.connect({ runnerId: rInfo.id, send: (d) => sent.push(d) });
+  await hub2.handleClientMessage(rInfo.id, JSON.stringify({ type: "hello", activeRunIds: [] }));
+
+  // 自動で未起動ランを閉じて新しい start_run が送られる
+  const cmds = sent.map((s) => JSON.parse(s) as { type: string; command?: { type: string } }).filter((m) => m.type === "cmd");
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0]?.command?.type, "start_run");
+
+  // 3) ランナー未接続時に「停止」しても pid=NULL のランはその場で閉じられ、次の「開始」が詰まらない
+  hub2.disconnect(rInfo.id);
+  plane2.control("game", "stop");
+  const openRuns = db.prepare("SELECT count(*) AS n FROM runs WHERE ended_at IS NULL").get() as { n: number };
+  assert.equal(openRuns.n, 0);
+  db.close();
+});

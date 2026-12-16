@@ -16,7 +16,7 @@ export type RunnerServerMessage =
 
 /** Local Runner → ControlPlane */
 export type RunnerClientMessage =
-  | { type: "hello"; runnerId?: string; name?: string; repos?: RepoCandidate[]; models?: ModelCatalog }
+  | { type: "hello"; runnerId?: string; name?: string; repos?: RepoCandidate[]; models?: ModelCatalog; activeRunIds?: string[] }
   | { type: "sink"; method: SinkMethod; args: unknown[] }
   | { type: "mcp_request"; reqId: string; projectId: string; rawBody: string }
   | { type: "pong" };
@@ -102,6 +102,7 @@ export class RemoteRunnerHub implements Executor {
         if (msg.models) this.latestModels = msg.models;
         const sock = this.sockets.get(runnerId);
         if (sock) this.sendConfigSync(sock);
+        if (Array.isArray(msg.activeRunIds)) plane.reconcileRunnerRuns(msg.activeRunIds);
         break;
       }
       case "sink": {
