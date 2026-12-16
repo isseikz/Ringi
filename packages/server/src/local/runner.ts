@@ -44,6 +44,8 @@ export interface LocalRunnerOptions {
   uploadBlob?: UploadBlobFn;
   /** ローカル MCP プロキシの待ち受けポート（0 で空きポート自動割当） */
   mcpPort?: number;
+  /** 接続状態ログ出力フック（CLI 実行時用） */
+  onLog?: (msg: string) => void;
 }
 
 export interface LocalRunnerHandle {
@@ -242,6 +244,7 @@ export async function startLocalRunner(opts: LocalRunnerOptions): Promise<LocalR
       onOpen: () => {
         connected = true;
         backoffMs = 1000;
+        opts.onLog?.(`WebSocket connected to ${opts.cloudUrl}`);
         const repos: RepoCandidate[] = loaded.repo_roots
           ? listRepos(loaded.repo_roots, config.projectIds().flatMap((id) => config.project(id) ?? []))
           : [];
@@ -253,9 +256,15 @@ export async function startLocalRunner(opts: LocalRunnerOptions): Promise<LocalR
       },
       onMessage: (data: string) => handleServerMessage(data),
       onClose: () => {
+        const wasConnected = connected;
         connected = false;
         transport = null;
         if (closed) return;
+        opts.onLog?.(
+          wasConnected
+            ? `WebSocket disconnected. Reconnecting in ${backoffMs / 1000}s...`
+            : `WebSocket connection failed (check Cloudflare Access Bypass on /api/runner/* and runner token). Retrying in ${backoffMs / 1000}s...`,
+        );
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
           connect();
@@ -316,8 +325,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.error("RINGI_CLOUD_URL と RINGI_RUNNER_TOKEN（または local.yaml の cloud_url / runner_token）を設定してください。");
     process.exit(1);
   }
-  const runner = await startLocalRunner({ home, cloudUrl, runnerToken, local });
-  console.log(`Ringi Local Runner connected to ${cloudUrl} (local MCP proxy: ${runner.mcpUrl})`);
+  const runner = await startLocalRunner({
+    home,
+    cloudUrl,
+    runnerToken,
+    local,
+    onLog: (m) => console.log(`[ringi-runner] ${m}`),
+  });
+  console.log(`[ringi-runner] Starting (local MCP proxy: ${runner.mcpUrl}, target: ${cloudUrl})`);
   let stopping = false;
   const stop = () => {
     if (stopping) return;
