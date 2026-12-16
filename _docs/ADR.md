@@ -55,6 +55,14 @@
 | 044 | ワーカーの成果は、review の後に部長が main に取り込む。取り込みの前に稟議にするかは部ごとに選ぶ | 2026-10-21 | 社長判断 |
 | 045 | ジョブの worktree を作った後、部ごとの準備コマンド `worktree_setup` を実行する | 2026-10-21 | 運用で判明 |
 | 046 | 部長への最初の指示に、ヘッドレスで動くための決まりを入れる | 2026-10-21 | 運用で判明 |
+| 055 | クラウド分離は Cloudflare Workers ＋ SQLite-backed Durable Objects ＋ R2 | 2026-12-15 | D7 |
+| 056 | 認証は外部サービス（Cloudflare Access）に委譲し、認可は Ringi DB で管理 | 2026-12-15 | D7 |
+| 057 | クラウド分離後の設定（種類・ワーカー・部）の正本は DB に置き、`local.yaml` だけローカルに残す | 2026-12-15 | D7 |
+| 058 | 複数人決裁は「連名押印（回覧方式）」とし、2人目以降は賛成印か差戻の2択 | 2026-12-15 | D7 |
+| 059 | 部の決裁ポリシー `approval_policy` は `any` / `all` / `important_all` の3種 | 2026-12-15 | D7 |
+| 060 | Local Runner は外向き WebSocket で接続し、ローカル `/mcp` を中継しつつ添付画像をアップロード | 2026-12-15 | D7 |
+| 061 | 稟議書に画像・プレビューURL添付（`attachments`）と非エンジニア向けプロンプト指針を追加 | 2026-12-15 | D7 |
+| 062 | 決裁机（D6）に個人ハンコ文字と複数決裁枠を追加 | 2026-12-15 | D7 |
 
 ---
 
@@ -347,3 +355,46 @@
   5. opencode のワーカーの設定では `compaction.auto` を true にする
 - 理由：石と轍部の T-0020。コードの仕事が3回続けて「1回目は理由なしで失敗、2回目は already used by worktree で crash」になった。調べると、1回目はどれもワーカーのコンテキストが埋まり（約13万トークン）、Strata が「思考の途中で上限に達した」空の応答を返して止まっていた。グローバルの `~/.config/opencode/opencode.json` が `compaction.auto: false` なので、opencode が要約しなかった。1回目の失敗の報告の中で2回目が起動し、まだ消えていない1回目の worktree とぶつかって crash し、1回目の結果は2回目の結果で上書きされて消えていた
 - 補足：ジョブには stall の時間切れはない（`stall_timeout_min` は部長のランだけ）。失敗の種類を増やすと DB の CHECK 制約の移行が要るので、長さの上限は `crash` と message で表す（ADR-045 と同じ）
+
+## D7（マルチユーザー・クラウド分離）
+
+### ADR-055 クラウド分離は Cloudflare Workers ＋ SQLite-backed Durable Objects ＋ R2
+
+- 決定：ControlPlane のクラウド配置先として Cloudflare Workers ＋ SQLite-backed Durable Objects ＋ R2 を採用する。DB 層には薄い同期インターフェース `SqlAdapter` を挟み、Node.js（`node:sqlite`）と DO（`ctx.storage.sql`）の両方で同じ `ControlPlane` を動かす
+- 理由：Ringi は同期 SQLite トランザクションと FTS5 `trigram`（前例集）に依存しており、さらにリアルタイム配信と Local Runner からの外向き WebSocket、`tick(now)` の定期実行（`alarm()`）が必要。SQLite-backed Durable Objects ならこれらすべてが1オブジェクトで完結し、既存コードをほぼ書き換えずにクラウド化できる
+
+### ADR-056 認証は外部サービスに委譲し、認可は Ringi DB で管理
+
+- 決定：ユーザー認証（Google ログイン等）は Cloudflare Access などの外部サービスに委譲し、Ringi 側は `AuthProvider` インターフェースでリクエストから認証済みユーザー（email 等）を解決する。招待リンク・部ごとのメンバー管理・ロール（`admin` / `owner` / `approver`）は Ringi DB で管理する
+- 理由：一般ユーザー（家族・仲間）が招待リンク＋Google ログインだけで参加できる低いハードルを、自前のパスワード・セッション管理のセキュリティ負担なしで実現する。ローカル単一プロセスでは無認証の `NoAuthProvider` に差し替えることで既存運用と互換を保つ
+
+### ADR-057 クラウド分離後の設定の正本は DB に置く
+
+- 決定：`kinds`・`workers`・`projects` の設定の正本は DB（`configs` テーブル）に置き、YAML ファイル（`~/.ringi/`）からの読み込み・書き出しはローカル運用時の同期／インポート手段とする。マシン固有の設定（CLI パス・リポジトリパス・推論先 URL・Runner トークン）のみ引き続き `local.yaml` に残す
+- 理由：クラウド上の ControlPlane にはローカルファイルシステムが存在しない。DB を正本にすることでブラウザからの設定変更を即座に反映し、Local Runner へ設定を配信できる（ADR-021 とも整合する）
+
+### ADR-058 複数人決裁は「連名押印（回覧方式）」とする
+
+- 決定：連名押印が必要な稟議は `pending` → `signing`（回覧中）→ `decided` → `applied` の状態を取る。1人目が選択肢を選んで押印すると `signing` になり案が固定される。2人目以降は「1人目の案に賛成印を押す」か「差戻す（理由必須）」の2択とする。別案を選び直したい場合は1人目が自分の押印を取り消して `pending` に戻す
+- 理由：選択肢の票割れ・デッドロックによる複雑な調停 UI を避けつつ、日本の稟議制度（回覧・連名押印）の世界観とシンプルな状態遷移を両立する
+
+### ADR-059 部の決裁ポリシー `approval_policy`
+
+- 決定：部の設定に `approval_policy: "any" | "all" | "important_all"`（既定 `"important_all"`）を置く。`important_all` では `reversible === false || impact !== "local"` の稟議を連名押印とし、それ以外は単独決裁とする。メンバーが1人以下の部では常に単独決裁になる
+- 理由：細かい可逆判断は1人で素早く進めつつ、ゲームデザインや不可逆な仕様変更など重要な判断だけは夫婦・チーム全員で合意したい
+
+### ADR-060 Local Runner の外向き WebSocket 接続とローカル MCP 中継
+
+- 決定：自宅マシン上の Local Runner は ControlPlane へ外向き WebSocket で接続し、`ExecutorCommand` の受信と `ExecutionSink` の送信を行う。PM CLI 向けの `/mcp` エンドポイントは Local Runner が `127.0.0.1` で待ち受け、WebSocket 経由で ControlPlane へ中継する。`escalate` にローカル画像パスが含まれる場合は中継時に Runner が読み込み、`BlobStore` へアップロードした URL に差し替える
+- 理由：自宅マシンのポート開放・Tailscale 導入を不要にしつつ、PM CLI の設定やローカルファイルへのアクセス範囲を自宅マシン内に閉じ込められる
+
+### ADR-061 稟議書への添付（画像・プレビューURL）と非エンジニア向けプロンプト
+
+- 決定：`TicketBody` と `EscalateInput` に `attachments`（画像または外部プレビューURL＋キャプション）を追加する。また `initialPrompt` に「選択肢ごとにプレイヤー／利用者目線での見た目・体験の変化を分かりやすく書くこと」「画面やUIに関わる判断は可能な限りスクショやプレビューURLを添付すること」を追加する
+- 理由：ゲーム開発などで非エンジニアが決裁する際、コード差分だけでは判断しにくい。見た目・プレビュー・平易な説明を稟議書に揃えることで判断のハードルを下げる
+
+### ADR-062 決裁机の個人ハンコと複数決裁枠
+
+- 決定：ユーザーごとにハンコ文字（`stamp_text`、1〜4文字）を持ち、決裁机（D6）では自分のハンコにその文字を表示する。連名押印の稟議ではバインダー下の決裁枠をメンバー数ぶん表示し、押印済みの枠には各ユーザーのハンコ文字を朱色で押印表示する
+- 理由：マルチユーザー化を単なる管理機能ではなく、昭和オフィスのゲーム体験そのものの楽しさにつなげる
+

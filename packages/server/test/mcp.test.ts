@@ -51,6 +51,7 @@ const P1_MS: ProjectConfig = {
   delegation: { default: "local-qwen", by_kind: {}, fallback: [] },
   kinds_override: {},
   stall_timeout_min: 30,
+  approval_policy: "important_all",
   milestones: [{ number: 1, title: "M1", state: "open" }],
   work_items: [],
 };

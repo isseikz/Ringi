@@ -2,6 +2,19 @@
   "name": "@ringi/server",
   "private": true,
   "type": "module",
+  "exports": {
+    "./clock": "./src/clock.ts",
+    "./control/auth": "./src/control/auth.ts",
+    "./control/blob-store": "./src/control/blob-store.ts",
+    "./control/bus": "./src/control/bus.ts",
+    "./control/config-core": "./src/control/config-core.ts",
+    "./control/plane": "./src/control/plane.ts",
+    "./control/projects-db": "./src/control/projects-db.ts",
+    "./control/runner-protocol": "./src/control/runner-protocol.ts",
+    "./control/schema": "./src/control/schema.ts",
+    "./control/sql": "./src/control/sql.ts",
+    "./http/app": "./src/http/app.ts"
+  },
   "dependencies": {
     "@hono/node-server": "^2.1.5",
     "@ringi/core": "*",

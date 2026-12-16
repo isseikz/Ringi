@@ -55,3 +55,15 @@ export type JobStatus = z.infer<typeof JobStatus>;
 /** 表示名（日英） */
 export const DisplayName = z.object({ ja: z.string().min(1), en: z.string().min(1) });
 export type DisplayName = z.infer<typeof DisplayName>;
+
+/** ユーザーID（ローカル既定は usr_local、通常は usr_<ULID>） */
+export const UserId = z.string().min(1).max(64);
+export type UserId = z.infer<typeof UserId>;
+
+/** 部の決裁ポリシー（ADR-059） */
+export const ApprovalPolicy = z.enum(["any", "all", "important_all"]);
+export type ApprovalPolicy = z.infer<typeof ApprovalPolicy>;
+
+/** 部のメンバー権限（ADR-056） */
+export const MemberRole = z.enum(["owner", "approver"]);
+export type MemberRole = z.infer<typeof MemberRole>;

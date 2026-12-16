@@ -53,14 +53,14 @@ test("ulid(0, () => 0) は 0 が26個並ぶ", () => {
   assert.equal(ulid(0, () => 0), "0".repeat(26));
 });
 
-test("openDb で表ができ schema_version は 1。runs に interrupt_reason、jobs に failure がある", () => {
+test("openDb で表ができ schema_version は 2。runs に interrupt_reason、jobs に failure、D7 の表がある", () => {
   const db = openDb(":memory:");
   const tables = tableNames(db);
-  for (const t of ["projects", "runs", "jobs", "config_snapshots", "tickets", "precedents_fts"]) {
+  for (const t of ["projects", "runs", "jobs", "config_snapshots", "tickets", "precedents_fts", "users", "project_members", "invitations", "ticket_stamps", "configs", "runners"]) {
     assert.ok(tables.includes(t), `表 ${t} がない`);
   }
   const v = db.prepare("SELECT version FROM schema_version").get() as { version: number } | undefined;
-  assert.equal(v?.version, 1);
+  assert.equal(v?.version, 2);
   assert.ok(columnNames(db, "runs").includes("interrupt_reason"));
   assert.ok(columnNames(db, "jobs").includes("failure"));
   db.close();

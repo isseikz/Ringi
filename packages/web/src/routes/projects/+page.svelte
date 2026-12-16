@@ -2,6 +2,7 @@
   // 部の一覧（俯瞰）。状態・未決・工程表と操作
   import { api } from "#lib/api.ts";
   import { live } from "#lib/live.svelte.ts";
+  import { me } from "#lib/me.svelte.ts";
   import Milestones from "#lib/Milestones.svelte";
   import ProjectControls from "#lib/ProjectControls.svelte";
   import { resource } from "#lib/resource.svelte.ts";
@@ -14,13 +15,13 @@
 <div class="page">
   <div class="spread">
     <h1>部</h1>
-    <a class="btn primary" href="/projects/new">＋ 部を新設</a>
+    {#if me.isAdmin}<a class="btn primary" href="/projects/new">＋ 部を新設</a>{/if}
   </div>
   {#if projects.error}<p class="error small">{projects.error}</p>{/if}
   {#if !projects.data}
     <div class="empty">{projects.loading ? "読み込み中…" : ""}</div>
   {:else if projects.data.length === 0}
-    <div class="empty">部がありません。「部を新設」から作ってください。</div>
+    <div class="empty">{me.isAdmin ? "部がありません。「部を新設」から作ってください。" : "参加している部がありません。招待リンクから参加してください。"}</div>
   {:else}
     <div class="grid">
       {#each projects.data as p (p.id)}
@@ -37,7 +38,9 @@
             <a class="pending small" href="/">未決 {p.pending_tickets}件{#if p.blocking_tickets} （全面停止 {p.blocking_tickets}）{/if}</a>
           {/if}
           <Milestones items={p.milestones} />
-          <ProjectControls id={p.id} name={p.display_name} status={p.state} onchange={projects.reload} />
+          {#if me.isAdmin}
+            <ProjectControls id={p.id} name={p.display_name} status={p.state} onchange={projects.reload} />
+          {/if}
         </article>
       {/each}
     </div>

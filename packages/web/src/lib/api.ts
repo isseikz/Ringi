@@ -1,8 +1,10 @@
 // REST の呼び出し（core の api.ts の ROUTES に対応）。失敗は ApiError にまとめる
 import type { z } from "zod";
 import type {
-  Job as JobSchema, Metrics as MetricsSchema, Notification, ProjectConfig, ProjectSummary as ProjectSummarySchema, RepoCandidate as RepoCandidateSchema,
-  RunEvent, Ticket as TicketSchema, WorkerStatus, WorkersFile,
+  AcceptInvitationRequest, CreateInvitationRequest, Invitation, Job as JobSchema, Metrics as MetricsSchema,
+  ModelCatalog, Notification, ProjectConfig, ProjectMember, ProjectSummary as ProjectSummarySchema,
+  RepoCandidate as RepoCandidateSchema, RunEvent, RunnerInfo, Ticket as TicketSchema,
+  UpdateProfileRequest, UserProfile, WorkerStatus, WorkersFile,
 } from "@ringi/core";
 
 export type Ticket = z.infer<typeof TicketSchema>;
@@ -10,7 +12,10 @@ export type Job = z.infer<typeof JobSchema>;
 export type Metrics = z.infer<typeof MetricsSchema>;
 export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
 export type RepoCandidate = z.infer<typeof RepoCandidateSchema>;
-export type { Notification, ProjectConfig, RunEvent, WorkerStatus, WorkersFile };
+export type {
+  AcceptInvitationRequest, CreateInvitationRequest, Invitation, ModelCatalog, Notification, ProjectConfig,
+  ProjectMember, RunEvent, RunnerInfo, UpdateProfileRequest, UserProfile, WorkerStatus, WorkersFile,
+};
 
 export class ApiError extends Error {
   readonly status: number;
@@ -54,6 +59,8 @@ export type DecideBody = {
 };
 
 export const api = {
+  me: () => call<{ user: UserProfile; auth_mode: "none" | "external" }>("GET", "/api/me"),
+  updateMe: (body: UpdateProfileRequest) => call<UserProfile>("PUT", "/api/me", body),
   projects: () => call<ProjectSummary[]>("GET", "/api/projects"),
   project: (p: string) => call<ProjectSummary>("GET", `/api/projects/${id(p)}`),
   control: (p: string, action: Action) => call<{ ok: true }>("POST", `/api/projects/${id(p)}/control`, { action }),
@@ -61,8 +68,18 @@ export const api = {
   config: (p: string) => call<ProjectConfig>("GET", `/api/projects/${id(p)}/config`),
   putConfig: (p: string, cfg: unknown) => call<{ snapshot_id: string }>("PUT", `/api/projects/${id(p)}/config`, cfg),
   repos: () => call<RepoCandidate[]>("GET", "/api/repos"),
+  models: () => call<ModelCatalog>("GET", "/api/models"),
   createProject: (cfg: unknown) => call<{ project_id: string; snapshot_id: string }>("POST", "/api/projects", cfg),
-  tickets: (o: { status?: "pending" | "decided" | "applied"; project_id?: string } = {}) =>
+  projectMembers: (p: string) => call<ProjectMember[]>("GET", `/api/projects/${id(p)}/members`),
+  removeProjectMember: (p: string, userId: string) =>
+    call<{ ok: true }>("DELETE", `/api/projects/${id(p)}/members/${id(userId)}`),
+  invitations: (p: string) => call<Invitation[]>("GET", `/api/projects/${id(p)}/invitations`),
+  createInvitation: (p: string, body: Partial<CreateInvitationRequest> = {}) =>
+    call<Invitation>("POST", `/api/projects/${id(p)}/invitations`, body),
+  invitation: (token: string) => call<Invitation>("GET", `/api/invitations/${id(token)}`),
+  acceptInvitation: (token: string, body: AcceptInvitationRequest = {}) =>
+    call<{ project_id: string; member: ProjectMember }>("POST", `/api/invitations/${id(token)}/accept`, body),
+  tickets: (o: { status?: "pending" | "signing" | "decided" | "applied" | "inbox"; project_id?: string } = {}) =>
     call<Ticket[]>("GET", `/api/tickets${q(o)}`),
   ticket: (t: string) => call<Ticket>("GET", `/api/tickets/${id(t)}`),
   decide: (t: string, body: DecideBody) => call<{ ok: true }>("POST", `/api/tickets/${id(t)}/decision`, body),
@@ -75,6 +92,8 @@ export const api = {
   workers: () => call<WorkerStatus[]>("GET", "/api/workers"),
   workersConfig: () => call<WorkersFile>("GET", "/api/workers/config"),
   putWorkersConfig: (w: unknown) => call<{ ok: true }>("PUT", "/api/workers/config", w),
+  runners: () => call<RunnerInfo[]>("GET", "/api/runners"),
+  createRunner: (name: string) => call<{ runner: RunnerInfo; token: string }>("POST", "/api/runners", { name }),
   runEvents: (r: string, after?: number) =>
     call<RunEvent[]>("GET", `/api/runs/${id(r)}/events${q({ after_seq: after === undefined ? undefined : String(after) })}`),
   metrics: () => call<Metrics>("GET", "/api/metrics"),

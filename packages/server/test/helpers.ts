@@ -1,6 +1,6 @@
 // T4 以降の ControlPlane テスト共通のヘルパー。FakeExecutor・FakeClock・makePlane・sessionEvent
 import { after } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -53,6 +53,7 @@ const DEFAULT_PROJECT: ProjectConfig = {
   delegation: { default: "local-qwen", by_kind: {}, fallback: [] },
   kinds_override: {},
   stall_timeout_min: 30,
+  approval_policy: "important_all",
   milestones: [],
   work_items: [],
 };
@@ -91,7 +92,15 @@ export function makePlane(opts?: { projects?: ProjectConfig[] }): PlaneFixture {
     home,
   });
   syncProjects(db, config, clock, home);
-  const plane = new ControlPlane({ db, clock, config, executor: exec, bus });
+  const plane = new ControlPlane({
+    db,
+    clock,
+    config,
+    executor: exec,
+    bus,
+    verifyRepo: (p) => existsSync(join(p, ".git")),
+    syncProjects: (d, c, clk) => syncProjects(d, c, clk, home),
+  });
   return { plane, db, clock, exec, bus, config, home };
 }
 

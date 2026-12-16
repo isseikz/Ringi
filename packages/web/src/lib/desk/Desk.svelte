@@ -6,6 +6,7 @@
   import { api } from "../api.ts";
   import type { Ticket } from "../api.ts";
   import { live } from "../live.svelte.ts";
+  import { me } from "../me.svelte.ts";
   import { resource } from "../resource.svelte.ts";
   import { act, clock, when } from "../ui.svelte.ts";
   import { CONFIDENCE, IMPACT } from "../labels.ts";
@@ -42,20 +43,39 @@
   let after = $state<"" | "approved" | "sent_back">("");
   let line = $state("");
   let seen = $state(seenAt());
+  let lightbox = $state<{ url: string; caption?: string } | null>(null);
 
   const tk = $derived(t.data as Ticket | undefined);
-  const pending = $derived(tk?.meta.status === "pending");
+  const stamps = $derived(tk?.stamps ?? []);
+  const approvers = $derived(tk?.approvers ?? []);
+  const requiredApprovers = $derived(tk?.meta.required_approvers ?? 1);
+  const isJoint = $derived(requiredApprovers > 1);
+  const isSigning = $derived(tk?.meta.status === "signing");
+  const isPending = $derived(tk?.meta.status === "pending");
+  const myStamp = $derived(stamps.find((x) => x.user_id === me.user?.id));
+  const lockedOption = $derived(isSigning ? stamps[0]?.option_id : undefined);
+  const canStamp = $derived(isPending || (isSigning && !myStamp));
+  const canPickOption = $derived(isPending);
   const recommended = $derived(tk?.body.recommendation.option_id);
-  const chosen = $derived(tk?.body.options.find((o) => o.id === (pending ? choice : tk?.decision?.option_id)));
+  const activeOptionId = $derived(
+    isPending ? choice : isSigning ? (lockedOption ?? choice) : tk?.decision?.option_id,
+  );
+  const chosen = $derived(tk?.body.options.find((o) => o.id === activeOptionId));
   const ringing = $derived((notes.data ?? []).some((n) => n.created_at > seen));
+  const myStampText = $derived(me.user?.stamp_text || "決裁");
+  const myBoxCaption = $derived(me.user?.role_title || (isJoint ? (me.user?.display_name || "決裁") : "社長決裁"));
 
-  // 書類が変わったら推奨案を選び直す
+  // 書類が変わったら推奨案（回覧中なら1人目の案）を選び直す
   let loadedFor = "";
   $effect(() => {
     const d = tk;
-    if (!d || d.meta.id === loadedFor) return;
+    if (!d) return;
+    if (d.meta.status === "signing" && d.stamps?.[0]?.option_id) {
+      choice = d.stamps[0].option_id;
+    }
+    if (d.meta.id === loadedFor) return;
     loadedFor = d.meta.id;
-    choice = d.body.recommendation.option_id;
+    choice = d.stamps?.[0]?.option_id ?? d.body.recommendation.option_id;
     global = false;
     note = "";
     tab = "basic";
@@ -66,11 +86,12 @@
   });
 
   const mood = $derived<Mood | "none">(
-    after === "approved" ? "happy" : after === "sent_back" ? "sad" : !tk ? (id ? "none" : "calm") : !pending ? "calm" : tk.meta.blocking === "all" ? "plead" : "calm",
+    after === "approved" ? "happy" : after === "sent_back" ? "sad" : !tk ? (id ? "none" : "calm") : !(isPending || isSigning) ? "calm" : tk.meta.blocking === "all" ? "plead" : "calm",
   );
   const bubble = $derived(
     after === "approved" ? "ははーっ！" : after === "sent_back" ? "や、やり直します…" :
-    !id ? "本日の決裁は以上です" : !tk ? "" : !pending ? "決裁、承りました" :
+    !id ? "本日の決裁は以上です" : !tk ? "" : !(isPending || isSigning) ? "決裁、承りました" :
+    isSigning ? `連名押印 ${stamps.length}/${requiredApprovers}` :
     tk.meta.blocking === "all" ? "殿、ご決断を…！" : "お手すきの際に…",
   );
   const message = $derived(
@@ -80,11 +101,13 @@
       !tk ? "書類を取り寄せています…" :
       mode === "busy" ? "回覧中…" :
       mode === "sendback" ? "差戻の理由を書いてください。部長はこれを読んでやり直します。" :
-      !pending ? (tk.decision?.verdict === "send_back" ? "差し戻し済みです。" : "決裁済みです。") +
+      isSigning && myStamp ? `あなたは${lockedOption}案に押印済みです。他のメンバーの押印を待っています（取り消して選び直せます）。` :
+      isSigning ? `${stamps[0]?.display_name ?? "先任者"}さんが${lockedOption}案に押印済みです。賛成ならハンコを押してください（差戻も可）。` :
+      !isPending ? (tk.decision?.verdict === "send_back" ? "差し戻し済みです。" : "決裁済みです。") +
         (tk.meta.status === "decided" ? "部長への伝達待ちなので、まだ取り消せます。" : "部長に伝達済みです。") :
       hold === "dry" ? "朱肉に触れてください。（Esc で戻す）" :
-      hold === "inked" ? "書類の「社長決裁」枠にハンコを押してください。" :
-      "朱肉に触れてから、書類の「社長決裁」枠にハンコを押してください。"
+      hold === "inked" ? `書類の「${myBoxCaption}」枠にハンコを押してください。` :
+      `朱肉に触れてから、書類の「${myBoxCaption}」枠にハンコを押してください。`
     ),
   );
 
@@ -151,10 +174,10 @@
         line = "ずずっ……（一服した）";
         return;
       case "pm":
-        line = tk ? `${projectName(tk.meta.project_id)}の部長です。${pending ? "ご判断をお待ちしております。" : ""}` : "";
+        line = tk ? `${projectName(tk.meta.project_id)}の部長です。${canStamp ? "ご判断をお待ちしております。" : ""}` : "";
         return;
     }
-    if (!pending || mode !== "view") return;
+    if (!canStamp || mode !== "view") return;
     if (hit === "hanko") return setHold(hold === "none" ? "dry" : "none");
     if (hit === "pad" && hold !== "none") return setHold("inked");
     if (hit === "pad") {
@@ -170,7 +193,7 @@
   }
 
   function onBox() {
-    if (!pending || mode !== "view") return;
+    if (!canStamp || mode !== "view") return;
     if (hold === "none") {
       line = "ハンコを手に取って、朱肉に触れてください。";
       return;
@@ -192,8 +215,10 @@
     hold = "none";
     after = "approved";
     const ok = await act(
-      () => api.decide(ticketId, { verdict: "approve", option_id: choice, scope: global ? "global" : "project" }),
-      `${ticketId} を決裁しました`,
+      () => api.decide(ticketId, { verdict: "approve", option_id: activeOptionId ?? choice, scope: global ? "global" : "project" }),
+      isJoint && stamps.length + 1 < requiredApprovers
+        ? `${ticketId} に押印しました（回覧中 ${stamps.length + 1}/${requiredApprovers}）`
+        : `${ticketId} を決裁しました`,
     );
     if (!ok) after = "";
     mode = "view";
@@ -256,6 +281,7 @@
           </dl>
           <div class="tags">
             {#if m.blocking === "all"}<span class="tag red">全面停止中</span>{:else}<span class="tag">一部待ち</span>{/if}
+            {#if isJoint}<span class="tag red">連名押印 {stamps.length}/{requiredApprovers}</span>{/if}
             <span class="tag">影響 {IMPACT[m.impact]}</span>
             <span class="tag">確度 {CONFIDENCE[m.confidence]}</span>
             <span class="tag" class:red={!m.reversible}>{m.reversible ? "やり直し可" : "やり直し不可"}</span>
@@ -263,9 +289,47 @@
           </div>
           <div class="h">■目的と背景</div>
           <p class="pre">{b.context}</p>
+          {#if b.attachments?.length}
+            <div class="h">■添付資料・プレビュー</div>
+            <div class="atts">
+              {#each b.attachments as att, idx (idx)}
+                {#if att.kind === "image"}
+                  <button class="att-img" onclick={() => (lightbox = { url: att.url, caption: att.caption })}>
+                    <img src={att.url} alt={att.caption ?? "添付画像"} loading="lazy" />
+                    {#if att.caption}<span class="att-cap">{att.caption}</span>{/if}
+                  </button>
+                {:else}
+                  <a class="att-link" href={att.url} target="_blank" rel="noopener noreferrer">
+                    🔗 {att.caption ?? att.url}
+                  </a>
+                {/if}
+              {/each}
+            </div>
+          {/if}
+          {#if isJoint && (approvers.length > 0 || stamps.length > 0)}
+            <div class="h">■連名押印欄（{stamps.length}/{requiredApprovers}）</div>
+            <div class="stamp-strip">
+              {#each approvers as ap (ap.user_id)}
+                {@const st = stamps.find((x) => x.user_id === ap.user_id)}
+                <div class="slot" class:done={!!st}>
+                  <span class="slot-name">{ap.display_name}</span>
+                  <div class="slot-box">
+                    {#if st}
+                      <span class="mini-inkan">{st.stamp_text}</span>
+                    {:else}
+                      <span class="slot-wait">未</span>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
         {:else if tab === "options"}
+          {#if isSigning}
+            <p class="sub lock-note">※ {stamps[0]?.display_name ?? "先任者"}さんが {lockedOption} 案に押印済みのため、案は固定されています。</p>
+          {/if}
           {#each b.options as o (o.id)}
-            <button class="opt" class:picked={chosen?.id === o.id} disabled={!pending} onclick={() => (choice = o.id)}>
+            <button class="opt" class:picked={chosen?.id === o.id} disabled={!canPickOption} onclick={() => (choice = o.id)}>
               <span class="cur">{chosen?.id === o.id ? "▶" : "　"}</span>
               <span class="body">
                 <strong>{o.id}. {o.label}</strong>{#if o.id === recommended}<span class="tag red">推奨</span>{/if}
@@ -276,7 +340,7 @@
               </span>
             </button>
           {/each}
-          {#if pending}
+          {#if canStamp}
             <label class="glob"><input type="checkbox" bind:checked={global} />全体に適用（他部の前例集にも載せる）</label>
           {/if}
         {:else}
@@ -299,11 +363,12 @@
     {/if}
   </div>
 
-  <button class="ov box" style={at(L.box)} onclick={onBox} disabled={!pending} aria-label="社長決裁の枠に押印する">
-    <span class="cap">社長決裁</span>
-    {#if (tk && !pending && tk.decision) || after}
+  <button class="ov box" style={at(L.box)} onclick={onBox} disabled={!canStamp} aria-label="{myBoxCaption}の枠に押印する">
+    <span class="cap">{myBoxCaption}</span>
+    {#if (tk && !canStamp && (tk.decision || myStamp)) || after}
       {@const back = after === "sent_back" || (!after && tk?.decision?.verdict === "send_back")}
-      <span class="seal" class:back>{back ? "差戻" : "決裁"}</span>
+      {@const sealLabel = back ? "差戻" : (myStamp?.stamp_text ?? myStampText)}
+      <span class="seal" class:back>{sealLabel}</span>
     {/if}
   </button>
   <canvas class="top" bind:this={topCanvas} aria-hidden="true"></canvas>
@@ -331,9 +396,11 @@
       <p class="msg" aria-live="polite">{message.slice(0, typed)}{#if typed >= message.length}<span class="next">▼</span>{/if}</p>
       {#if tk && mode === "view"}
         <div class="menu">
-          {#if pending}
-            <button onclick={approve} disabled={!choice}>▶ {choice}案で押印</button>
+          {#if canStamp}
+            <button onclick={approve} disabled={!activeOptionId}>▶ {activeOptionId}案{isSigning ? "に賛成印" : "で押印"}</button>
             <button onclick={() => { setHold("none"); mode = "sendback"; }}>▶ 差し戻す</button>
+          {:else if isSigning && (myStamp || me.isAdmin)}
+            <button onclick={revoke}>▶ 押印を取り消す</button>
           {:else if tk.meta.status === "decided"}
             <button onclick={revoke}>▶ 取り消す</button>
           {/if}
@@ -342,6 +409,15 @@
     {/if}
   </div>
 </div>
+
+{#if lightbox}
+  <button class="lb-scrim" aria-label="閉じる" onclick={() => (lightbox = null)}>
+    <div class="lb-box">
+      <img src={lightbox.url} alt={lightbox.caption ?? "添付画像"} />
+      {#if lightbox.caption}<p class="lb-cap">{lightbox.caption}</p>{/if}
+    </div>
+  </button>
+{/if}
 
 <style>
   .stage {
@@ -415,4 +491,21 @@
   .menu button:hover:not(:disabled) { background: transparent; color: #fff; }
   .menu button:disabled { color: #8890b0; }
   .dialog textarea { background: #fbf5e1; color: #2a1c14; border: 1px solid #fff; border-radius: 0; padding: 0.2em 0.4em; font-size: 0.95em; resize: none; flex: 1; }
+  .atts { display: flex; flex-wrap: wrap; gap: 0.4em; margin-top: 0.25em; }
+  .att-img { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; background: #fff; border: 1px solid #a8987a; min-height: 0; box-shadow: none; max-width: 48%; }
+  .att-img img { max-width: 100%; max-height: 76px; object-fit: contain; display: block; }
+  .att-cap { font-size: 0.75em; color: #5a4a35; overflow-wrap: anywhere; }
+  .att-link { display: inline-flex; align-items: center; gap: 0.25em; padding: 0.2em 0.5em; background: #1e2a5c; color: #ffe27a; border: 1px solid #2a1c14; font-size: 0.85em; text-decoration: none; }
+  .att-link:hover { color: #fff; }
+  .stamp-strip { display: flex; flex-wrap: wrap; gap: 0.35em; margin-top: 0.25em; }
+  .slot { border: 1px solid #2a1c14; background: #fff; min-width: 42px; text-align: center; }
+  .slot-name { display: block; font-size: 0.7em; border-bottom: 1px solid #2a1c14; padding: 0 3px; background: #f2e8cc; color: #2a1c14; white-space: nowrap; }
+  .slot-box { height: 28px; display: grid; place-items: center; }
+  .mini-inkan { width: 22px; height: 22px; border: 1.5px solid #c4372b; border-radius: 50%; color: #c4372b; font-size: 0.65em; font-weight: 700; display: grid; place-items: center; rotate: -8deg; line-height: 1; }
+  .slot-wait { font-size: 0.7em; color: #a8987a; }
+  .lock-note { margin-bottom: 0.3em; color: #a3332a; }
+  .lb-scrim { position: fixed; inset: 0; background: rgb(0 0 0 / 78%); z-index: 60; border: 0; border-radius: 0; box-shadow: none; display: grid; place-items: center; padding: 16px; }
+  .lb-box { max-width: 92vw; max-height: 88dvh; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .lb-box img { max-width: 100%; max-height: 80dvh; border: 3px solid #fbf5e1; background: #111; }
+  .lb-cap { color: #fbf5e1; font-size: 0.95rem; }
 </style>

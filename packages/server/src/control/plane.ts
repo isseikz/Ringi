@@ -1,16 +1,14 @@
-// ControlPlane：設定・稟議・イベント・通知を束ね、状態遷移と Effect を実行する。
-// DB に触るのはここだけ。実行系とはコマンド（ExecutorCommand）と報告（runStarted ほか）でのみやり取りする。
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+// ControlPlane：設定・稟議・イベント・通知・マルチユーザーを束ね、状態遷移と Effect を実行する。
+// DB に触るのはここだけ。node:* に依存せず Node.js と Cloudflare Durable Objects の両方で動く。
 import type { z } from "zod";
 import {
-  DelegationResult as DelegationResultSchema, GetPrecedentsInput, Job as JobSchema, Metrics as MetricsSchema,
-  ProjectSummary as ProjectSummarySchema, ReportProgressInput, ROUTES,
+  DEFAULT_PM_MODELS, DelegationResult as DelegationResultSchema, GetPrecedentsInput, Job as JobSchema,
+  Metrics as MetricsSchema, ProjectSummary as ProjectSummarySchema, ReportProgressInput, ROUTES,
 } from "@ringi/core";
 import type {
-  DelegateInput, DelegateOutput, EscalateInput, FinishRunInput, JobStatus, Notification,
-  ProjectConfig, ProjectState, RunEvent, TicketStatus, Usage, WorkerStatus, WorkersFile,
+  AcceptInvitationRequest, CreateInvitationRequest, DelegateInput, DelegateOutput, EscalateInput,
+  FinishRunInput, Invitation, JobStatus, MemberRole, ModelCatalog, Notification, ProjectConfig, ProjectMember,
+  ProjectState, RunEvent, RunnerInfo, UpdateProfileRequest, Usage, UserProfile, WorkerStatus, WorkersFile,
 } from "@ringi/core";
 import type { ExitClass } from "../local/adapters/types.ts";
 import type { Clock } from "../clock.ts";
@@ -18,9 +16,9 @@ import { newRunId, ulid } from "../clock.ts";
 import type { Inject, MachineEvent } from "../supervisor/state-machine.ts";
 import { transition } from "../supervisor/state-machine.ts";
 import type { Context } from "../supervisor/state-machine.ts";
+import type { AuthIdentity } from "./auth.ts";
 import type { EventBus } from "./bus.ts";
-import type { ConfigStore } from "./config-store.ts";
-import { tx } from "./db.ts";
+import type { ConfigCore } from "./config-core.ts";
 import { PlaneError, ToolError } from "./errors.ts";
 import { listNotifications, recordNotification } from "./notifications.ts";
 import {
@@ -32,14 +30,24 @@ import type { JobDeps } from "./jobs.ts";
 import { initialPrompt, resumePrompt } from "./prompts.ts";
 import { callTool as callToolMcp, toolList as toolListForKinds } from "./mcp-tools.ts";
 import type { ToolHost } from "./mcp-tools.ts";
-import { hashToken, syncProjects } from "./projects.ts";
+import { hashToken, syncProjectsDb } from "./projects-db.ts";
+import { tx, type SqlDatabase } from "./sql.ts";
 import {
   activeRunId, bulkApprove, decide as decideTicket, escalate as escalateTicket, finishRun as finishRunTicket,
-  getPrecedents as getPrecedentsTicket, getTicket, hasPendingMemos, hasUnappliedDecisions,
+  getPrecedents as getPrecedentsTicket, getTicket, getTicketStatus, hasPendingMemos, hasUnappliedDecisions,
   listTickets, pendingBlockingCount, postMemo as postMemoTicket, remindDue,
   revokeDecision as revokeDecisionTicket, takeInjections,
 } from "./tickets.ts";
-import type { DecideReq, Precedent, TicketDeps, TicketView } from "./tickets.ts";
+import type { DecideReq, Precedent, TicketDeps, TicketListStatus, TicketView } from "./tickets.ts";
+import {
+  acceptInvitation as acceptInvitationFn, accessibleProjectIds, addProjectMember as addProjectMemberFn,
+  authenticateRunner as authenticateRunnerFn, canAccessProject, canManageProject,
+  createInvitation as createInvitationFn, createRunner as createRunnerFn, ensureLocalUser as ensureLocalUserFn,
+  ensureUser as ensureUserFn, getInvitation as getInvitationFn, listInvitations as listInvitationsFn,
+  listProjectMembers as listProjectMembersFn, listRunners as listRunnersFn,
+  removeProjectMember as removeProjectMemberFn, setRunnerStatus as setRunnerStatusFn,
+  updateProfile as updateProfileFn,
+} from "./users.ts";
 
 export type ExecutorCommand =
   | { type: "start_run"; projectId: string; runId: string; prompt: string }
@@ -81,11 +89,19 @@ export interface ExecutionSink {
 }
 
 export interface PlaneDeps {
-  db: DatabaseSync;
+  db: SqlDatabase;
   clock: Clock;
-  config: ConfigStore;
+  config: ConfigCore;
   executor: Executor;
   bus: EventBus;
+  /** Node.js ローカル運用時の git リポジトリ検査フック（クラウド時は省略可） */
+  verifyRepo?: (repoPath: string) => boolean;
+  /** 部同期フック（Node.js 運用ではトークンファイル作成を伴う syncProjects を渡す） */
+  syncProjects?: (db: SqlDatabase, config: ConfigCore, clock: Clock) => void;
+  /** 設定更新時に呼ばれるフック（クラウド時に接続中 Runner へ config_sync を配る） */
+  onConfigChange?: () => void;
+  /** 部長の CLI ごとに有効なモデル一覧を返すフック（未指定時は既定カタログ） */
+  listModels?: () => ModelCatalog;
 }
 
 /** subscribePush の入力。ROUTES.subscribePush.body の型 */
@@ -122,11 +138,15 @@ function exitToEvent(exit: ExitClass, finish: RunRow["finish_status"]): MachineE
 }
 
 export class ControlPlane implements ExecutionSink, ToolHost {
-  private readonly db: DatabaseSync;
+  private readonly db: SqlDatabase;
   private readonly clock: Clock;
-  private readonly config: ConfigStore;
+  private readonly config: ConfigCore;
   private readonly executor: Executor;
   private readonly bus: EventBus;
+  private readonly verifyRepoFn: ((repoPath: string) => boolean) | undefined;
+  private readonly syncProjectsFn: ((db: SqlDatabase, config: ConfigCore, clock: Clock) => void) | undefined;
+  private readonly onConfigChangeFn: (() => void) | undefined;
+  private readonly listModelsFn: (() => ModelCatalog) | undefined;
   /** tickets.ts の関数に渡す依存（private フィールドのままだと TicketDeps に渡せないため） */
   private readonly ticketDeps: TicketDeps;
   /** jobs.ts の関数に渡す依存 */
@@ -143,29 +163,132 @@ export class ControlPlane implements ExecutionSink, ToolHost {
     this.config = deps.config;
     this.executor = deps.executor;
     this.bus = deps.bus;
+    this.verifyRepoFn = deps.verifyRepo;
+    this.syncProjectsFn = deps.syncProjects;
+    this.onConfigChangeFn = deps.onConfigChange;
+    this.listModelsFn = deps.listModels;
     this.ticketDeps = { db: deps.db, clock: deps.clock, bus: deps.bus };
     this.jobDeps = { db: deps.db, clock: deps.clock, bus: deps.bus, config: deps.config };
   }
 
+  // ── ユーザー・メンバー・招待・ランナー（D7） ──────────
+
+  ensureLocalUser(): UserProfile {
+    return ensureLocalUserFn(this.db, this.clock);
+  }
+
+  ensureUser(identity: AuthIdentity, adminEmails?: readonly string[]): UserProfile {
+    return ensureUserFn(this.db, this.clock, identity, adminEmails ? { adminEmails } : undefined);
+  }
+
+  updateProfile(userId: string, req: UpdateProfileRequest): UserProfile {
+    return updateProfileFn(this.db, userId, req);
+  }
+
+  listProjectMembers(projectId: string, actor?: UserProfile): ProjectMember[] {
+    if (actor) this.requireAccess(actor, projectId);
+    if (!this.projectRow(projectId)) throw new PlaneError("not_found", `project not found: ${projectId}`);
+    return listProjectMembersFn(this.db, projectId);
+  }
+
+  addProjectMember(projectId: string, userId: string, role: MemberRole, actor?: UserProfile): ProjectMember {
+    if (actor) this.requireManage(actor, projectId);
+    return addProjectMemberFn(this.db, this.clock, projectId, userId, role);
+  }
+
+  removeProjectMember(projectId: string, userId: string, actor?: UserProfile): void {
+    if (actor) this.requireManage(actor, projectId);
+    removeProjectMemberFn(this.db, projectId, userId);
+  }
+
+  createInvitation(projectId: string, req: CreateInvitationRequest, actor: UserProfile): Invitation {
+    this.requireManage(actor, projectId);
+    return createInvitationFn(this.db, this.clock, projectId, actor.id, req);
+  }
+
+  listInvitations(projectId: string, actor: UserProfile): Invitation[] {
+    this.requireManage(actor, projectId);
+    return listInvitationsFn(this.db, projectId);
+  }
+
+  getInvitation(token: string): Invitation {
+    return getInvitationFn(this.db, token);
+  }
+
+  acceptInvitation(
+    token: string,
+    actor: UserProfile,
+    req: AcceptInvitationRequest,
+  ): { project_id: string; member: ProjectMember } {
+    return acceptInvitationFn(this.db, this.clock, token, actor, req);
+  }
+
+  listRunners(actor?: UserProfile): RunnerInfo[] {
+    if (actor) this.requireAdmin(actor);
+    return listRunnersFn(this.db);
+  }
+
+  createRunner(name: string, actor?: UserProfile): { runner: RunnerInfo; token: string } {
+    if (actor) this.requireAdmin(actor);
+    return createRunnerFn(this.db, this.clock, name);
+  }
+
+  authenticateRunner(token: string): RunnerInfo | undefined {
+    return authenticateRunnerFn(this.db, token);
+  }
+
+  setRunnerStatus(runnerId: string, status: "online" | "offline"): void {
+    setRunnerStatusFn(this.db, this.clock, runnerId, status);
+  }
+
+  exportConfigAll(): ReturnType<ConfigCore["exportAll"]> {
+    return this.config.exportAll();
+  }
+
+  /** SSE 購読時にユーザーが閲覧可能な部 ID の集合（admin は null＝制限なし） */
+  accessibleProjectsFor(actor?: UserProfile): Set<string> | null {
+    return actor ? accessibleProjectIds(this.db, actor) : null;
+  }
+
+  private requireAdmin(actor: UserProfile): void {
+    if (!actor.is_admin) throw new PlaneError("forbidden", "admin permission required");
+  }
+
+  private requireManage(actor: UserProfile, projectId: string): void {
+    if (!canManageProject(this.db, actor, projectId)) {
+      throw new PlaneError("forbidden", `manage permission required for project: ${projectId}`);
+    }
+  }
+
+  private requireAccess(actor: UserProfile, projectId: string): void {
+    if (!canAccessProject(this.db, actor, projectId)) {
+      throw new PlaneError("forbidden", `access denied for project: ${projectId}`);
+    }
+  }
+
   // ── 部 ────────────────────────────────────────────────
 
-  listProjects(): ProjectSummary[] {
+  listProjects(actor?: UserProfile): ProjectSummary[] {
+    const allowed = actor ? accessibleProjectIds(this.db, actor) : null;
     const out: ProjectSummary[] = [];
     for (const id of this.config.projectIds()) {
+      if (allowed && !allowed.has(id)) continue;
       const row = this.projectRow(id);
       if (row) out.push(this.summary(row));
     }
     return out;
   }
 
-  getProject(id: string): ProjectSummary {
+  getProject(id: string, actor?: UserProfile): ProjectSummary {
     const row = this.projectRow(id);
     if (!row || !this.config.project(id)) throw new PlaneError("not_found", `project not found: ${id}`);
+    if (actor) this.requireAccess(actor, id);
     return this.summary(row);
   }
 
-  control(id: string, action: "start" | "pause" | "resume" | "stop"): void {
+  control(id: string, action: "start" | "pause" | "resume" | "stop", actor?: UserProfile): void {
     if (!this.projectRow(id)) throw new PlaneError("not_found", `project not found: ${id}`);
+    if (actor) this.requireManage(actor, id);
     const ev: MachineEvent =
       action === "start" ? { type: "start" }
         : action === "pause" ? { type: "user_pause" }
@@ -174,30 +297,62 @@ export class ControlPlane implements ExecutionSink, ToolHost {
     this.handleEvent(id, ev);
   }
 
-  postMemo(id: string, text: string): { memo_id: string } {
-    return postMemoTicket(this.ticketDeps, id, text);
+  postMemo(id: string, text: string, actor?: UserProfile): { memo_id: string } {
+    if (actor) this.requireAccess(actor, id);
+    return postMemoTicket(this.ticketDeps, id, text, actor);
   }
 
   // ── 設定と push 購読（§8.1・T7） ──────────────────────
 
-  getConfig(id: string): ProjectConfig {
+  getConfig(id: string, actor?: UserProfile): ProjectConfig {
     const cfg = this.config.project(id);
     if (!cfg) throw new PlaneError("not_found", `project not found: ${id}`);
+    if (actor) this.requireManage(actor, id);
     return cfg;
   }
 
+  listModels(): ModelCatalog {
+    return this.listModelsFn?.() ?? {
+      claude: [...DEFAULT_PM_MODELS.claude],
+      agy: [...DEFAULT_PM_MODELS.agy],
+      source: "default",
+    };
+  }
+
+  private validatePmModel(cfg: ProjectConfig): void {
+    const catalog = this.listModels();
+    const allowed = catalog[cfg.pm.cli];
+    if (!allowed.some((m) => m.id === cfg.pm.model)) {
+      throw new PlaneError(
+        "invalid",
+        `unknown model for ${cfg.pm.cli}: ${cfg.pm.model} (allowed: ${allowed.map((m) => m.id).join(", ")})`,
+      );
+    }
+  }
+
   /** 部の設定を更新して行とスナップショットを同期し、config_snapshot_id を返す。未知の id は新しい部として受け付ける */
-  putConfig(id: string, cfg: ProjectConfig): { snapshot_id: string } {
+  putConfig(id: string, cfg: ProjectConfig, actor?: UserProfile): { snapshot_id: string } {
+    const prev = this.config.project(id);
+    if (actor) {
+      if (prev) this.requireManage(actor, id);
+      else this.requireAdmin(actor);
+    }
     if (cfg.project !== id) {
       throw new PlaneError("invalid", `project id mismatch: path ${id}, config ${cfg.project}`);
     }
-    this.config.putProject(cfg); // スキーマ・参照の崩れは PlaneError("invalid")
+    this.validatePmModel(cfg);
+    this.config.putProject(cfg);
     this.resyncProjects();
+    // 部長の CLI（claude ↔ agy）を切り替えた場合はセッション互換性がないためリセットする
+    if (prev && prev.pm.cli !== cfg.pm.cli) {
+      this.db.prepare("UPDATE projects SET session_id = NULL WHERE id = ?").run(id);
+    }
     return { snapshot_id: this.currentSnapshotId(id) };
   }
 
   /** 新しい部を作る。既存の部は上書きしない。作った部は idle */
-  createProject(cfg: ProjectConfig): { project_id: string; snapshot_id: string } {
+  createProject(cfg: ProjectConfig, actor?: UserProfile): { project_id: string; snapshot_id: string } {
+    if (actor) this.requireAdmin(actor);
     if (this.config.project(cfg.project)) {
       throw new PlaneError("conflict", `project already exists: ${cfg.project}`);
     }
@@ -208,21 +363,27 @@ export class ControlPlane implements ExecutionSink, ToolHost {
         throw new PlaneError("conflict", `repo_path already used by ${id}`);
       }
     }
-    if (!existsSync(join(cfg.repo_path, ".git"))) {
+    if (this.verifyRepoFn && !this.verifyRepoFn(cfg.repo_path)) {
       throw new PlaneError("invalid", `repo_path is not a git repository: ${cfg.repo_path}`);
     }
-    this.config.putProject(cfg); // スキーマ・参照の崩れは putProject が invalid にする
+    this.validatePmModel(cfg);
+    this.config.putProject(cfg);
     this.resyncProjects();
+    if (actor) {
+      addProjectMemberFn(this.db, this.clock, cfg.project, actor.id, "owner");
+    }
     return { project_id: cfg.project, snapshot_id: this.currentSnapshotId(cfg.project) };
   }
 
-  getWorkersConfig(): WorkersFile {
+  getWorkersConfig(actor?: UserProfile): WorkersFile {
+    if (actor) this.requireAdmin(actor);
     return { workers: this.config.workers() };
   }
 
-  putWorkersConfig(file: WorkersFile): void {
-    this.config.putWorkers(file); // 参照が崩れると PlaneError("invalid")
-    this.resyncProjects(); // スナップショットにはワーカー定義も入るので全部の部で保存し直す
+  putWorkersConfig(file: WorkersFile, actor?: UserProfile): void {
+    if (actor) this.requireAdmin(actor);
+    this.config.putWorkers(file);
+    this.resyncProjects();
   }
 
   /** endpoint が同じなら keys_json を更新して同じ id を返す（upsert） */
@@ -245,25 +406,39 @@ export class ControlPlane implements ExecutionSink, ToolHost {
 
   // ── 稟議 ──────────────────────────────────────────────
 
-  listTickets(q: { status?: TicketStatus; project_id?: string }): TicketView[] {
-    return listTickets(this.db, q);
+  listTickets(q: { status?: TicketListStatus; project_id?: string }, actor?: UserProfile): TicketView[] {
+    const allowed = actor ? accessibleProjectIds(this.db, actor) : null;
+    return listTickets(this.db, q, allowed);
   }
 
-  getTicket(id: string): TicketView {
-    return getTicket(this.db, id);
+  getTicket(id: string, actor?: UserProfile): TicketView {
+    const t = getTicket(this.db, id);
+    if (actor) this.requireAccess(actor, t.meta.project_id);
+    return t;
   }
 
-  decide(id: string, req: DecideReq): void {
-    const r = decideTicket(this.ticketDeps, id, req);
-    if (pendingBlockingCount(this.db, r.projectId) === 0) this.handleEvent(r.projectId, { type: "decisions_ready" });
+  decide(id: string, req: DecideReq, actor?: UserProfile): void {
+    if (actor) {
+      const t = getTicket(this.db, id);
+      this.requireAccess(actor, t.meta.project_id);
+    }
+    const r = decideTicket(this.ticketDeps, id, req, actor);
+    if (getTicketStatus(this.db, id) === "decided" && pendingBlockingCount(this.db, r.projectId) === 0) {
+      this.handleEvent(r.projectId, { type: "decisions_ready" });
+    }
   }
 
-  revokeDecision(id: string): void {
-    revokeDecisionTicket(this.ticketDeps, id);
+  revokeDecision(id: string, actor?: UserProfile): void {
+    if (actor) {
+      const t = getTicket(this.db, id);
+      this.requireAccess(actor, t.meta.project_id);
+    }
+    revokeDecisionTicket(this.ticketDeps, id, actor);
   }
 
-  bulkApprove(ids: string[]): { approved: string[]; rejected: string[] } {
-    const r = bulkApprove(this.ticketDeps, ids);
+  bulkApprove(ids: string[], actor?: UserProfile): { approved: string[]; rejected: string[] } {
+    const allowed = actor ? accessibleProjectIds(this.db, actor) : null;
+    const r = bulkApprove(this.ticketDeps, ids, actor, allowed);
     for (const projectId of r.projectIds) {
       if (pendingBlockingCount(this.db, projectId) === 0) this.handleEvent(projectId, { type: "decisions_ready" });
     }
@@ -272,25 +447,30 @@ export class ControlPlane implements ExecutionSink, ToolHost {
 
   // ── ジョブ ────────────────────────────────────────────
 
-  listJobs(q: { worker?: string; status?: JobStatus }): Job[] {
+  listJobs(q: { worker?: string; status?: JobStatus }, actor?: UserProfile): Job[] {
+    if (actor) this.requireAdmin(actor);
     return listJobsRows(this.db, q);
   }
 
-  markUrgent(jobId: string): void {
+  markUrgent(jobId: string, actor?: UserProfile): void {
+    if (actor) this.requireAdmin(actor);
     markUrgentJob(this.jobDeps, jobId);
     this.dispatchJobs();
   }
 
-  reassignJob(jobId: string, worker: string): void {
+  reassignJob(jobId: string, worker: string, actor?: UserProfile): void {
+    if (actor) this.requireAdmin(actor);
     reassignJobFn(this.jobDeps, jobId, worker);
     this.dispatchJobs();
   }
 
-  listWorkers(): WorkerStatus[] {
+  listWorkers(actor?: UserProfile): WorkerStatus[] {
+    if (actor) this.requireAdmin(actor);
     return listWorkersFn(this.db, this.config);
   }
 
-  metrics(): Metrics {
+  metrics(actor?: UserProfile): Metrics {
+    if (actor) this.requireAdmin(actor);
     return metricsFn(this.db);
   }
 
@@ -326,7 +506,8 @@ export class ControlPlane implements ExecutionSink, ToolHost {
   }
 
   escalate(projectId: string, input: EscalateInput): { ticket_id: string } {
-    return escalateTicket(this.ticketDeps, projectId, input);
+    const policy = this.config.project(projectId)?.approval_policy ?? "important_all";
+    return escalateTicket(this.ticketDeps, projectId, input, policy);
   }
 
   getPrecedents(projectId: string, input: z.infer<typeof GetPrecedentsInput>): Precedent[] {
@@ -391,7 +572,14 @@ export class ControlPlane implements ExecutionSink, ToolHost {
   // ── そのほかの読み出し ────────────────────────────────
 
   /** seq 昇順。afterSeq を strictly 超えるものだけ */
-  getRunEvents(runId: string, afterSeq?: number): RunEvent[] {
+  getRunEvents(runId: string, afterSeq?: number, actor?: UserProfile): RunEvent[] {
+    if (actor) {
+      const run = this.db.prepare("SELECT project_id FROM runs WHERE id = ?").get(runId) as
+        | { project_id: string }
+        | undefined;
+      if (run) this.requireAccess(actor, run.project_id);
+      else if (!actor.is_admin) throw new PlaneError("forbidden", "access denied");
+    }
     const rows = (afterSeq === undefined
       ? this.db.prepare("SELECT payload FROM events WHERE run_id = ? ORDER BY seq ASC").all(runId)
       : this.db.prepare("SELECT payload FROM events WHERE run_id = ? AND seq > ? ORDER BY seq ASC").all(runId, afterSeq)
@@ -399,8 +587,9 @@ export class ControlPlane implements ExecutionSink, ToolHost {
     return rows.map((r) => JSON.parse(r.payload) as RunEvent);
   }
 
-  listNotifications(): Notification[] {
-    return listNotifications(this.db);
+  listNotifications(actor?: UserProfile): Notification[] {
+    const allowed = actor ? accessibleProjectIds(this.db, actor) : null;
+    return listNotifications(this.db, 100, allowed);
   }
 
   // ── 実行系からの報告（ランの分） ──────────────────────
@@ -530,9 +719,12 @@ export class ControlPlane implements ExecutionSink, ToolHost {
 
   /** 設定更新後に行（display_name）・トークン・スナップショットを同期し直す（新しい部も含む） */
   private resyncProjects(): void {
-    const home = this.config.home;
-    if (home === undefined) throw new Error("ConfigStore に home がないため部を同期できない");
-    syncProjects(this.db, this.config, this.clock, home);
+    if (this.syncProjectsFn) {
+      this.syncProjectsFn(this.db, this.config, this.clock);
+    } else {
+      syncProjectsDb(this.db, this.config, this.clock);
+    }
+    this.onConfigChangeFn?.();
   }
 
   private currentSnapshotId(id: string): string {
@@ -545,10 +737,10 @@ export class ControlPlane implements ExecutionSink, ToolHost {
 
   private summary(row: ProjectRow): ProjectSummary {
     const cfg = this.config.project(row.id);
-    const pending = (this.db.prepare("SELECT count(*) AS n FROM tickets WHERE project_id = ? AND status = 'pending'")
+    const pending = (this.db.prepare("SELECT count(*) AS n FROM tickets WHERE project_id = ? AND status IN ('pending', 'signing')")
       .get(row.id) as { n: number }).n;
     const blocking = (this.db.prepare(
-      "SELECT count(*) AS n FROM tickets WHERE project_id = ? AND status = 'pending' AND blocking = 'all'",
+      "SELECT count(*) AS n FROM tickets WHERE project_id = ? AND status IN ('pending', 'signing') AND blocking = 'all'",
     ).get(row.id) as { n: number }).n;
     const milestones = (cfg?.milestones ?? []).map((m) => {
       const items = (cfg?.work_items ?? []).filter((w) => w.milestone === m.number);

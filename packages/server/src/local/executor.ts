@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { RunEvent, Runner } from "@ringi/core";
 import type { Clock } from "../clock.ts";
-import type { ConfigStore } from "../control/config-store.ts";
+import type { ConfigCore } from "../control/config-core.ts";
 import type { ExecutionSink, Executor, ExecutorCommand, JobFailure, JobOutcome } from "../control/plane.ts";
 import { readToken } from "../control/projects.ts";
 import type { CliAdapter, CommandLine, ParseContext, RunSpec } from "./adapters/types.ts";
@@ -21,7 +21,7 @@ import {
 export interface ExecutorDeps {
   home: string;
   sink: ExecutionSink;
-  config: ConfigStore;
+  config: ConfigCore;
   local: LocalSettings;
   adapters: Record<Runner, CliAdapter>;
   spawn?: typeof spawnCli;

@@ -8,7 +8,7 @@
   import Desk from "#lib/desk/Desk.svelte";
 
   const projects = resource(() => api.projects(), () => live.tick.projects);
-  const pending = resource(() => api.tickets({ status: "pending" }), () => live.tick.tickets);
+  const pending = resource(() => api.tickets({ status: "inbox" }), () => live.tick.tickets);
   const done = resource(() => api.tickets({ status: "decided" }), () => live.tick.tickets);
   const nameOf = (p: string) => projects.data?.find((x) => x.id === p)?.display_name ?? p;
   const id = $derived(page.params.id ?? "");

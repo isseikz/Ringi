@@ -11,7 +11,7 @@
   import { clock, errorText, say, when } from "#lib/ui.svelte.ts";
   import { CONFIDENCE } from "#lib/labels.ts";
 
-  const tickets = resource(() => api.tickets({ status: "pending" }), () => live.tick.tickets);
+  const tickets = resource(() => api.tickets({ status: "inbox" }), () => live.tick.tickets);
   const done = resource(() => api.tickets({ status: "decided" }), () => live.tick.tickets);
   const projects = resource(() => api.projects(), () => live.tick.projects);
   const nameOf = (p: string) => projects.data?.find((x) => x.id === p)?.display_name ?? p;
@@ -21,7 +21,8 @@
       (a.meta.blocking === "all" ? 0 : 1) - (b.meta.blocking === "all" ? 0 : 1) ||
       a.meta.created_at.localeCompare(b.meta.created_at) || a.meta.id.localeCompare(b.meta.id)),
   );
-  const bulkable = (t: Ticket) => t.meta.reversible && t.meta.confidence === "high";
+  const bulkable = (t: Ticket) =>
+    t.meta.status === "pending" && t.meta.reversible && t.meta.confidence === "high" && (t.meta.required_approvers ?? 1) <= 1;
 
   let picked = $state<string[]>([]);
   let selected = $state<string | undefined>();
@@ -83,6 +84,8 @@
               <span class="q">{selected === t.meta.id ? "▶ " : ""}{t.body.question}</span>
               <span class="row small">
                 {#if t.meta.blocking === "all"}<span class="chip tone-wait">全面停止中</span>{/if}
+                {#if t.meta.status === "signing"}<span class="chip tone-warn">回覧中 {t.stamps?.length ?? 0}/{t.meta.required_approvers ?? 2}</span>
+                {:else if (t.meta.required_approvers ?? 1) > 1}<span class="chip">連名 {t.meta.required_approvers}名</span>{/if}
                 <span class="muted">推奨 {t.body.recommendation.option_id}・確度{CONFIDENCE[t.meta.confidence]}</span>
                 {#if t.meta.deadline}<span class="chip tone-warn">期限 {clock(t.meta.deadline)}</span>{/if}
               </span>

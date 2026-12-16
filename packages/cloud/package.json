@@ -1,0 +1,14 @@
+{
+  "name": "@ringi/cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@ringi/core": "*",
+    "@ringi/server": "*",
+    "hono": "^4.13.13"
+  }
+}

@@ -2,11 +2,16 @@
 // このルート表から OpenAPI を生成する（Kotlin のコード生成にも使う）。ブラウザ専用の仕組みには依存しない。
 import { z } from "zod";
 import {
-  IsoDateTime, JobId, JobStatus, KindId, ProjectId, ProjectState, Runner, RunId, TicketId, WorkerId,
+  IsoDateTime, JobId, JobStatus, KindId, ProjectId, ProjectState, Runner, RunId, TicketId, UserId, WorkerId,
 } from "./common.ts";
 import { Milestone, ProjectConfig, WorkersFile } from "./config.ts";
-import { DecideRequest, Decision, TicketBody, TicketMeta } from "./ticket.ts";
+import { ModelCatalog } from "./models.ts";
+import { DecideRequest, Decision, TicketBody, TicketMeta, TicketStamp } from "./ticket.ts";
 import { Notification, RunEvent } from "./events.ts";
+import {
+  AcceptInvitationRequest, CreateInvitationRequest, Invitation, ProjectMember, RunnerInfo,
+  UpdateProfileRequest, UserProfile,
+} from "./user.ts";
 
 export const ProjectSummary = z.object({
   id: ProjectId,
@@ -31,7 +36,20 @@ export const RepoCandidate = z.object({
 });
 export type RepoCandidate = z.infer<typeof RepoCandidate>;
 
-export const Ticket = z.object({ meta: TicketMeta, body: TicketBody, decision: Decision.optional() });
+export const TicketApprover = z.object({
+  user_id: UserId,
+  display_name: z.string(),
+  stamp_text: z.string(),
+});
+export type TicketApprover = z.infer<typeof TicketApprover>;
+
+export const Ticket = z.object({
+  meta: TicketMeta,
+  body: TicketBody,
+  decision: Decision.optional(),
+  stamps: z.array(TicketStamp).optional(),
+  approvers: z.array(TicketApprover).optional(),
+});
 
 export const Job = z.object({
   id: JobId,
@@ -95,9 +113,10 @@ export const ROUTES = {
     body: ProjectConfig, response: z.object({ project_id: ProjectId, snapshot_id: z.string() }),
   },
   listRepos: { method: "GET", path: "/api/repos", summary: "部の新設で選べるリポジトリ", response: z.array(RepoCandidate) },
+  listModels: { method: "GET", path: "/api/models", summary: "部長の CLI ごとに選べるモデル一覧", response: ModelCatalog },
   listTickets: {
     method: "GET", path: "/api/tickets", summary: "未決箱／既決箱",
-    query: z.object({ status: z.enum(["pending", "decided", "applied"]).optional(), project_id: ProjectId.optional() }),
+    query: z.object({ status: z.enum(["pending", "signing", "decided", "applied", "inbox"]).optional(), project_id: ProjectId.optional() }),
     response: z.array(Ticket),
   },
   getTicket: { method: "GET", path: "/api/tickets/{id}", summary: "稟議書", response: Ticket },
@@ -141,4 +160,45 @@ export const ROUTES = {
     response: z.object({ subscription_id: z.string() }),
   },
   events: { method: "GET", path: "/api/events", summary: "SSE（DomainEvent）。Last-Event-ID で再接続", response: z.string() },
+  getMe: {
+    method: "GET", path: "/api/me", summary: "ログイン中のユーザー情報",
+    response: z.object({ user: UserProfile, auth_mode: z.enum(["none", "external"]) }),
+  },
+  updateMe: {
+    method: "PUT", path: "/api/me", summary: "自分のプロフィール・ハンコ文字の更新",
+    body: UpdateProfileRequest, response: UserProfile,
+  },
+  listProjectMembers: {
+    method: "GET", path: "/api/projects/{id}/members", summary: "部のメンバー一覧",
+    response: z.array(ProjectMember),
+  },
+  removeProjectMember: {
+    method: "DELETE", path: "/api/projects/{id}/members/{userId}", summary: "部のメンバー削除",
+    response: Ok,
+  },
+  listInvitations: {
+    method: "GET", path: "/api/projects/{id}/invitations", summary: "部の招待一覧",
+    response: z.array(Invitation),
+  },
+  createInvitation: {
+    method: "POST", path: "/api/projects/{id}/invitations", summary: "部の招待リンク発行",
+    body: CreateInvitationRequest, response: Invitation,
+  },
+  getInvitation: {
+    method: "GET", path: "/api/invitations/{token}", summary: "招待情報の確認",
+    response: Invitation,
+  },
+  acceptInvitation: {
+    method: "POST", path: "/api/invitations/{token}/accept", summary: "招待の承諾と参加",
+    body: AcceptInvitationRequest, response: z.object({ project_id: ProjectId, member: ProjectMember }),
+  },
+  listRunners: {
+    method: "GET", path: "/api/runners", summary: "接続ランナー一覧",
+    response: z.array(RunnerInfo),
+  },
+  createRunner: {
+    method: "POST", path: "/api/runners", summary: "ランナートークンの発行",
+    body: z.object({ name: z.string().min(1).max(64) }),
+    response: z.object({ runner: RunnerInfo, token: z.string() }),
+  },
 } satisfies Record<string, Route>;

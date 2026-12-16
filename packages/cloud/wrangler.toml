@@ -1,0 +1,31 @@
+name = "ringi-cloud"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# SvelteKit SPA（npm run build:web の出力）を同じ Worker から配信する
+[assets]
+directory = "../web/build"
+not_found_handling = "single-page-application"
+binding = "ASSETS"
+
+# ControlPlane + SQLite(FTS5) + WebSocket Runner Hub + alarm(tick)
+[[durable_objects.bindings]]
+name = "RINGI_PLANE"
+class_name = "RingiPlaneDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RingiPlaneDO"]
+
+# 稟議書の添付画像ストレージ
+[[r2_buckets]]
+binding = "RINGI_BLOBS"
+bucket_name = "ringi-blobs"
+
+[vars]
+# 認証モード: "cloudflare-access"（本番推奨）| "header"（テスト）| "none"（開発用）
+RINGI_AUTH_MODE = "cloudflare-access"
+# 以下は wrangler secret put で登録する（[vars] に空文字を書くとデプロイ時に上書きされるためコメントのみ）:
+#   CF_ACCESS_TEAM_DOMAIN  例: "myteam.cloudflareaccess.com"
+#   CF_ACCESS_AUD          Cloudflare Access アプリケーションの Audience (AUD) タグ
+#   RINGI_ADMIN_EMAILS     管理者メール（カンマ区切り。未設定なら最初にログインした人が自動で管理者）

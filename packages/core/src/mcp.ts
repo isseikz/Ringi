@@ -15,6 +15,23 @@ export const ReportProgressInput = z.object({
 export const ReportProgressOutput = z.object({ ok: z.literal(true) });
 
 // ── escalate（稟議書の起案） ────────────────────────────
+export const EscalateAttachmentInput = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("image"),
+    /** リポジトリ内の相対パス（ローカル実行系／Runner がアップロードして url に差し替える） */
+    path: z.string().min(1).optional(),
+    /** 既にアップロード済みの画像 URL */
+    url: z.string().min(1).optional(),
+    caption: z.string().optional(),
+  }).refine((a) => Boolean(a.path || a.url), { message: "path or url is required" }),
+  z.object({
+    kind: z.literal("preview_url"),
+    url: z.url(),
+    caption: z.string().optional(),
+  }),
+]);
+export type EscalateAttachmentInput = z.infer<typeof EscalateAttachmentInput>;
+
 export const EscalateInput = z.object({
   question: TicketBody.shape.question,
   context: TicketBody.shape.context,
@@ -30,6 +47,7 @@ export const EscalateInput = z.object({
   deadline: IsoDateTime.optional(),
   precedents_checked: z.array(z.string()),
   no_precedent_reason: z.string().optional(),
+  attachments: z.array(EscalateAttachmentInput).optional(),
 });
 export type EscalateInput = z.infer<typeof EscalateInput>;
 export const EscalateOutput = z.object({ ticket_id: TicketId });

@@ -1,4 +1,5 @@
 // 起動処理（DESIGN-D4.md §9.5）：設定と DB を開き、plane と executor を繋いで HTTP で待ち受ける
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,8 +13,11 @@ import { syncProjects } from "./control/projects.ts";
 import { createApp } from "./http/app.ts";
 import { DEFAULT_WEB_ROOT, mountWeb } from "./http/web.ts";
 import { ADAPTERS } from "./local/adapters/index.ts";
+import { resolveEscalateAttachments } from "./local/attachments.ts";
 import { LocalExecutor } from "./local/executor.ts";
+import { FsBlobStore } from "./local/fs-blob-store.ts";
 import { loadLocalSettings } from "./local/local-settings.ts";
+import { discoverPmModels } from "./local/models.ts";
 import { listRepos } from "./local/repos.ts";
 
 export async function main(env?: NodeJS.ProcessEnv): Promise<{ close(): Promise<void>; port: number; hosts: string[] }> {
@@ -24,18 +28,36 @@ export async function main(env?: NodeJS.ProcessEnv): Promise<{ close(): Promise<
   const local = loadLocalSettings(home);
   const db = openDb(join(home, "ringi.db"));
   const bus = new EventBus();
+  const blobs = new FsBlobStore(join(home, "blobs"));
 
   // plane と executor は互いに参照するので、executor は後から埋める
   let executor!: LocalExecutor;
-  const plane = new ControlPlane({ db, clock, config, executor: { execute: (c) => executor.execute(c) }, bus });
+  const plane = new ControlPlane({
+    db,
+    clock,
+    config,
+    executor: { execute: (c) => executor.execute(c) },
+    bus,
+    verifyRepo: (p) => existsSync(join(p, ".git")),
+    syncProjects: (d, c, clk) => syncProjects(d, c, clk, home),
+    listModels: () => discoverPmModels({ agyBin: local.cli.agy }),
+  });
   executor = new LocalExecutor({ home, sink: plane, config, local, adapters: ADAPTERS, clock });
 
   syncProjects(db, config, clock, home);
+  plane.ensureLocalUser();
   plane.recover();
   const timer = setInterval(() => plane.tick(), 30_000);
 
   const app = createApp(plane, bus, {
+    blobs,
     listRepos: () => listRepos(local.repo_roots, config.projectIds().flatMap((id) => config.project(id) ?? [])),
+    mcp: {
+      preprocessToolArgs: async (projectId, toolName, args) => {
+        if (toolName !== "escalate") return args;
+        return resolveEscalateAttachments(config.project(projectId)?.repo_path, args, (data, ct) => blobs.put(data, ct));
+      },
+    },
   });
   mountWeb(app, e.RINGI_WEB_ROOT ?? DEFAULT_WEB_ROOT);
   const servers = local.hosts.map((hostname) => serve({ fetch: app.fetch, hostname, port: local.port }));

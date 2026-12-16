@@ -2,7 +2,7 @@
 // リポジトリ外に置き、PMからは書き込めない。編集はダッシュボード（PC）から。
 import { z } from "zod";
 import {
-  DisplayName, IsoDateTime, KindId, PermissionMode, PmCli, ProjectId, Runner, WorkerId,
+  ApprovalPolicy, DisplayName, IsoDateTime, KindId, PermissionMode, PmCli, ProjectId, Runner, WorkerId,
 } from "./common.ts";
 
 /** delegate 入力のうち、種類ごとに必須にできる項目（ドット区切りのパス） */
@@ -102,6 +102,8 @@ export const ProjectConfig = z.object({
   kinds_override: z.record(KindId, KindDef.partial()).default({}),
   /** report_progress がこの時間なければ stalled（連絡途絶） */
   stall_timeout_min: z.number().int().positive().default(30),
+  /** 複数人での決裁ポリシー（ADR-059）。既定 important_all */
+  approval_policy: ApprovalPolicy.default("important_all"),
   milestones: z.array(Milestone).default([]),
   work_items: z.array(WorkItem).default([]),
 }).superRefine((c, ctx) => {

@@ -1,12 +1,14 @@
 <script lang="ts">
   // 部の新設（ADR-049）。よく変えるものだけを入れてもらい、残りは既定値で作る。細かい設定は作った後に YAML で直す
   import { goto } from "$app/navigation";
+  import { DEFAULT_PM_MODELS } from "@ringi/core";
   import { api } from "#lib/api.ts";
   import { resource } from "#lib/resource.svelte.ts";
   import { act, when } from "#lib/ui.svelte.ts";
 
   const workers = resource(() => api.workersConfig());
   const repos = resource(() => api.repos());
+  const models = resource(() => api.models());
   const projects = resource(() => api.projects());
   const nameOf = (p: string) => projects.data?.find((x) => x.id === p)?.display_name ?? p;
   const workerIds = $derived(Object.keys(workers.data?.workers ?? {}).sort());
@@ -22,6 +24,7 @@
   let worker = $state("");
   let base = $state("main");
   let mergeApproval = $state(true);
+  let approvalPolicy = $state<"any" | "all" | "important_all">("important_all");
   let setup = $state("");
   let push = $state(false);
   let commands = $state("");
@@ -36,8 +39,17 @@
   let idTouched = false;
   let nameTouched = false;
 
+  const modelOptions = $derived((models.data ?? DEFAULT_PM_MODELS)[cli]);
+
   $effect(() => {
     if (!worker && workerIds.length) worker = workerIds[0]!;
+  });
+
+  // CLI を切り替えたら、その CLI で選べる先頭のモデルに自動で合わせる
+  $effect(() => {
+    if (modelOptions.length > 0 && !modelOptions.some((m) => m.id === model)) {
+      model = modelOptions[0]!.id;
+    }
   });
 
   // リポジトリの場所から id と名前を思いつく（手で変えたら追わない）
@@ -64,6 +76,7 @@
       repo_path: repo.trim().replace(/\/+$/, ""),
       pm: { cli, model: model.trim(), allow_tools: push ? [...BASE_TOOLS, "Bash(git push:*)"] : BASE_TOOLS },
       git: { base_branch: base.trim(), pull_request: false, merge_approval: mergeApproval },
+      approval_policy: approvalPolicy,
       ...(setup.trim() ? { worktree_setup: setup.trim() } : {}),
       delegation: { default: worker },
       ...(commandList.length ? { workers: { allow_commands: commandList } } : {}),
@@ -142,7 +155,11 @@
         </label>
         <label>
           <span>部長のモデル</span>
-          <input bind:value={model} class="mono" spellcheck="false" />
+          <select bind:value={model}>
+            {#each modelOptions as m (m.id)}
+              <option value={m.id}>{m.label}（{m.id}）</option>
+            {/each}
+          </select>
         </label>
       </div>
       <label>
@@ -175,6 +192,14 @@
           <input bind:value={setup} class="mono" placeholder="npm ci --silent" spellcheck="false" />
         </label>
       </div>
+      <label>
+        <span>複数人での決裁ルール（メンバーを招待した場合）</span>
+        <select bind:value={approvalPolicy}>
+          <option value="important_all">重要な判断だけ連名押印（やり直し不可・影響大は全員合意、軽微は1人でGO）</option>
+          <option value="all">常に連名押印（メンバー全員のハンコで決裁）</option>
+          <option value="any">常に単独決裁（誰か1人のハンコで即GO）</option>
+        </select>
+      </label>
       <label class="check"><input type="checkbox" bind:checked={mergeApproval} />取り込みの前に稟議で承認を取る</label>
       <label class="check"><input type="checkbox" bind:checked={push} />部長に git push を許す（強制プッシュはリポジトリの設定で禁じてください）</label>
     </section>

@@ -16,6 +16,10 @@ export const LocalSettings = z.object({
   mcp_url: z.string().optional(),
   acceptance_timeout_s: z.number().int().positive().default(1800),
   repo_roots: z.array(z.string().min(1)).default(["~/Projects"]),
+  /** クラウド ControlPlane の URL（例：https://ringi.example.com）。Local Runner モードで使用 */
+  cloud_url: z.string().optional(),
+  /** クラウド ControlPlane へ接続する Runner トークン */
+  runner_token: z.string().optional(),
 });
 export type LocalSettings = Omit<z.infer<typeof LocalSettings>, "repo_roots"> & { mcp_url: string } & {
   // loadLocalSettings の戻り値には必ず入る。手で組み立てる側（executor.test.ts）のため型上は optional

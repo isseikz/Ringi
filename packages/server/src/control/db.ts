@@ -1,29 +1,15 @@
-// SQLite の接続とトランザクション。スキーマは初回だけ db/schema.sql を流す
-import { readFileSync } from "node:fs";
+// Node.js 向けの SQLite 接続（node:sqlite）。スキーマ初期化と v1→v2 移行を自動で行う。
 import { DatabaseSync } from "node:sqlite";
+import { initSchema } from "./schema.ts";
+import { tx, type SqlDatabase, type SqlRunResult, type SqlStatement } from "./sql.ts";
+
+export { initSchema, tx };
+export type { SqlDatabase, SqlRunResult, SqlStatement };
 
 export function openDb(file: string): DatabaseSync {
   const db = new DatabaseSync(file);
+  if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA foreign_keys = ON");
-  const has = db.prepare(
-    "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'",
-  ).get() as { n: number } | undefined;
-  if (!has?.n) {
-    db.exec(readFileSync(new URL("../../db/schema.sql", import.meta.url), "utf8"));
-  }
+  initSchema(db);
   return db;
-}
-
-/** BEGIN IMMEDIATE → fn → COMMIT。例外時は ROLLBACK して投げ直す。入れ子は外側に従う */
-export function tx<T>(db: DatabaseSync, fn: () => T): T {
-  if (db.isTransaction) return fn();
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const r = fn();
-    db.exec("COMMIT");
-    return r;
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
 }

@@ -1,29 +1,67 @@
 <script lang="ts">
   import "@fontsource/dotgothic16/400.css";
   import "../app.css";
+  import { onMount } from "svelte";
+  import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { api } from "#lib/api.ts";
   import { connect, live } from "#lib/live.svelte.ts";
+  import { me } from "#lib/me.svelte.ts";
   import { resource } from "#lib/resource.svelte.ts";
-  import { toast } from "#lib/ui.svelte.ts";
+  import { act, toast } from "#lib/ui.svelte.ts";
 
   let { children } = $props();
 
+  onMount(() => {
+    void me.load();
+    const inv = page.url.searchParams.get("invite");
+    if (inv && !page.url.pathname.startsWith("/invite/")) {
+      void goto(`/invite/${encodeURIComponent(inv)}`, { replaceState: true });
+    }
+  });
+
   connect();
-  const pending = resource(() => api.tickets({ status: "pending" }), () => live.tick.tickets);
+  const pending = resource(() => api.tickets({ status: "inbox" }), () => live.tick.tickets);
   const count = $derived(pending.data?.length ?? 0);
 
-  const NAV = [
-    { href: "/", label: "未決箱", icon: "inbox" },
-    { href: "/outbox", label: "既決箱", icon: "outbox" },
-    { href: "/projects", label: "部", icon: "projects" },
-    { href: "/resources", label: "資源", icon: "resources" },
-    { href: "/metrics", label: "指標", icon: "metrics" },
-    { href: "/log", label: "業務日誌", icon: "log" },
-    { href: "/notifications", label: "通知", icon: "bell" },
+  const ALL_NAV = [
+    { href: "/", label: "未決箱", icon: "inbox", adminOnly: false },
+    { href: "/outbox", label: "既決箱", icon: "outbox", adminOnly: false },
+    { href: "/projects", label: "部", icon: "projects", adminOnly: false },
+    { href: "/resources", label: "資源", icon: "resources", adminOnly: true },
+    { href: "/metrics", label: "指標", icon: "metrics", adminOnly: true },
+    { href: "/log", label: "業務日誌", icon: "log", adminOnly: true },
+    { href: "/notifications", label: "通知", icon: "bell", adminOnly: false },
   ] as const;
+  const NAV = $derived(ALL_NAV.filter((n) => !n.adminOnly || me.isAdmin));
   const TABS = ["/", "/projects", "/notifications"];
   let more = $state(false);
+
+  // プロフィール・ハンコ文字編集モーダル
+  let profileOpen = $state(false);
+  let editName = $state("");
+  let editStamp = $state("");
+  let editTitle = $state("");
+  let savingProfile = $state(false);
+
+  function openProfile() {
+    editName = me.user?.display_name ?? "";
+    editStamp = me.user?.stamp_text ?? "社長";
+    editTitle = me.user?.role_title ?? "";
+    profileOpen = true;
+    more = false;
+  }
+
+  async function saveProfile() {
+    if (!editName.trim() || !editStamp.trim()) return;
+    savingProfile = true;
+    const ok = await act(
+      () => me.update({ display_name: editName.trim(), stamp_text: editStamp.trim(), role_title: editTitle.trim() }),
+      "ハンコと名前を更新しました",
+    );
+    savingProfile = false;
+    if (ok) profileOpen = false;
+  }
 
   const active = (href: string) =>
     href === "/" ? page.url.pathname === "/" || page.url.pathname.startsWith("/tickets") : page.url.pathname.startsWith(href);
@@ -68,8 +106,16 @@
         {#if n.href === "/" && count > 0}<span class="badge">{count}</span>{/if}
       </a>
     {/each}
-    <div class="conn small" class:off={!live.connected}>
-      <span class="dot"></span>{live.connected ? "接続中" : "再接続中…"}
+    <div class="foot-menu">
+      {#if me.user}
+        <button class="me-btn" onclick={openProfile} title="ハンコと名前を変更">
+          <span class="mini-seal">{me.user.stamp_text}</span>
+          <span class="me-name">{me.user.display_name}</span>
+        </button>
+      {/if}
+      <div class="conn small" class:off={!live.connected}>
+        <span class="dot"></span>{live.connected ? "接続中" : "再接続中…"}
+      </div>
     </div>
   </nav>
 
@@ -97,7 +143,40 @@
           {@render icon(n.icon)}<span>{n.label}</span>
         </a>
       {/each}
+      {#if me.user}
+        <button class="me-btn" onclick={openProfile}>
+          <span class="mini-seal">{me.user.stamp_text}</span>
+          <span>{me.user.display_name}（ハンコ変更）</span>
+        </button>
+      {/if}
       <div class="conn small" class:off={!live.connected}><span class="dot"></span>{live.connected ? "接続中" : "再接続中…"}</div>
+    </div>
+  {/if}
+
+  {#if profileOpen}
+    <button class="scrim" aria-label="閉じる" onclick={() => (profileOpen = false)}></button>
+    <div class="modal window" role="dialog" aria-label="ハンコと名前の設定">
+      <h2>ハンコと名前の設定</h2>
+      <div class="preview-row">
+        <div class="big-seal">{editStamp.trim() || "印"}</div>
+        <p class="small muted">決裁机で押印すると、この文字のハンコが稟議書に押されます。</p>
+      </div>
+      <label class="field">
+        <span class="small">表示名</span>
+        <input type="text" maxlength="40" bind:value={editName} placeholder="例：花子" />
+      </label>
+      <label class="field">
+        <span class="small">ハンコの文字（1〜4文字）</span>
+        <input type="text" maxlength="4" bind:value={editStamp} placeholder="例：花 / 社長" />
+      </label>
+      <label class="field">
+        <span class="small">役職（任意）</span>
+        <input type="text" maxlength="20" bind:value={editTitle} placeholder="例：副社長 / ディレクター" />
+      </label>
+      <div class="row right">
+        <button class="ghost" onclick={() => (profileOpen = false)}>閉じる</button>
+        <button class="primary" disabled={savingProfile || !editName.trim() || !editStamp.trim()} onclick={saveProfile}>保存</button>
+      </div>
     </div>
   {/if}
 
@@ -122,7 +201,12 @@
   @keyframes nudge { 50% { translate: 2px 0; } }
   .badge { margin-left: auto; background: var(--stamp); color: #fff; border: 1px solid var(--menu-ink); font-size: 0.72rem; min-width: 20px; height: 20px; padding: 0 5px; display: inline-grid; place-items: center; animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { filter: brightness(1.4); } }
-  .conn { display: flex; align-items: center; gap: 0.45rem; color: #a9b0d0; padding: 0.6rem 0.4rem; margin-top: auto; }
+  .foot-menu { margin-top: auto; display: flex; flex-direction: column; gap: 0.35rem; }
+  .me-btn { display: flex; align-items: center; gap: 0.45rem; background: rgb(255 255 255 / 8%); border: 1px solid rgb(255 255 255 / 25%); color: var(--menu-ink); padding: 0.4rem 0.5rem; min-height: 0; box-shadow: none; text-align: left; }
+  .me-btn:hover { background: rgb(255 255 255 / 16%); }
+  .mini-seal { width: 26px; height: 26px; border: 2px solid #ff8c80; border-radius: 50%; color: #ff8c80; display: grid; place-items: center; font-size: 0.7rem; flex: none; }
+  .me-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; }
+  .conn { display: flex; align-items: center; gap: 0.45rem; color: #a9b0d0; padding: 0.4rem; }
   .dot { width: 8px; height: 8px; background: #5cd68a; }
   .conn.off .dot { background: var(--menu-hot); }
 
@@ -134,8 +218,14 @@
   .ic { position: relative; display: inline-flex; }
   .ic .badge { position: absolute; top: -6px; right: -14px; }
 
-  .scrim { position: fixed; inset: 0; background: rgb(0 0 0 / 40%); border: 0; border-radius: 0; box-shadow: none; z-index: 25; }
-  .sheet { position: fixed; left: 12px; right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); padding: 8px; z-index: 30; display: flex; flex-direction: column; background: var(--menu); border: 3px solid var(--menu-ink); outline: 3px solid var(--menu-dark); }
+  .scrim { position: fixed; inset: 0; background: rgb(0 0 0 / 45%); border: 0; border-radius: 0; box-shadow: none; z-index: 25; }
+  .sheet { position: fixed; left: 12px; right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); padding: 8px; z-index: 30; display: flex; flex-direction: column; gap: 0.3rem; background: var(--menu); border: 3px solid var(--menu-ink); outline: 3px solid var(--menu-dark); }
+
+  .modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(380px, calc(100vw - 24px)); z-index: 35; display: flex; flex-direction: column; gap: 0.7rem; padding: 16px; }
+  .preview-row { display: flex; align-items: center; gap: 0.9rem; }
+  .big-seal { width: 52px; height: 52px; flex: none; border: 3px solid var(--stamp); border-radius: 50%; color: var(--stamp); display: grid; place-items: center; font-weight: 700; font-size: 1rem; rotate: -8deg; }
+  .field { display: flex; flex-direction: column; gap: 0.25rem; }
+  .right { justify-content: flex-end; }
 
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(80px + env(safe-area-inset-bottom)); background: var(--menu); color: var(--menu-ink); padding: 0.5rem 1rem; border: 2px solid var(--menu-ink); outline: 2px solid var(--menu-dark); z-index: 40; max-width: calc(100vw - 32px); }
   .toast.err { background: var(--tone-bad); }
@@ -144,7 +234,7 @@
     .shell { display: grid; grid-template-columns: 190px 1fr; }
     .side { display: flex; flex-direction: column; gap: 0; position: sticky; top: 0; height: calc(100dvh - 20px); margin: 10px 0 10px 10px; padding: 12px 10px; background: var(--menu); border: 3px solid var(--menu-ink); outline: 3px solid var(--menu-dark); }
     main { padding-bottom: 0; min-width: 0; }
-    .tabs, .sheet, .scrim { display: none; }
+    .tabs, .sheet { display: none; }
     .toast { bottom: 24px; }
   }
 </style>

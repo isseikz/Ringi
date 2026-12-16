@@ -48,7 +48,7 @@ export type RunEvent = z.infer<typeof RunEvent>;
 export const DomainEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project_state"), project_id: ProjectId, from: ProjectState, to: ProjectState, reason: z.string() }),
   z.object({ type: z.literal("ticket_created"), ticket_id: TicketId, project_id: ProjectId }),
-  z.object({ type: z.literal("ticket_updated"), ticket_id: TicketId, project_id: ProjectId, status: z.enum(["pending", "decided", "applied"]) }),
+  z.object({ type: z.literal("ticket_updated"), ticket_id: TicketId, project_id: ProjectId, status: z.enum(["pending", "signing", "decided", "applied"]) }),
   z.object({ type: z.literal("job_updated"), job_id: JobId, project_id: ProjectId, worker: WorkerId, status: JobStatus, queue_position: z.number().int().optional() }),
   z.object({ type: z.literal("progress_reported"), project_id: ProjectId, milestone: z.number().int(), status: z.enum(["on_track", "at_risk", "blocked"]) }),
   z.object({ type: z.literal("run_event"), event: RunEvent }),   // 業務日誌の実況（購読時のみ）

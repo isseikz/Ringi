@@ -1,7 +1,7 @@
 // 通知の記録と読み出し。サーバは抑制しない（抑制はクライアントが category と blocking で決める）
-import type { DatabaseSync } from "node:sqlite";
 import type { Notification } from "@ringi/core";
 import { ulid, type Clock } from "../clock.ts";
+import type { SqlDatabase } from "./sql.ts";
 
 export interface NotifyInput {
   category: "new_decision" | "reminder" | "failed" | "completed";
@@ -42,7 +42,7 @@ function toNotification(r: NotifRow): Notification {
   return n;
 }
 
-export function recordNotification(db: DatabaseSync, clock: Clock, n: NotifyInput): Notification {
+export function recordNotification(db: SqlDatabase, clock: Clock, n: NotifyInput): Notification {
   const now = clock.now();
   const id = "ntf_" + ulid(Date.parse(now));
   db.prepare(
@@ -62,8 +62,21 @@ export function recordNotification(db: DatabaseSync, clock: Clock, n: NotifyInpu
   return out;
 }
 
-/** 新しい順（created_at 降順、同じなら id 降順）。既定 100 件 */
-export function listNotifications(db: DatabaseSync, limit: number = 100): Notification[] {
+/** 新しい順（created_at 降順、同じなら id 降順）。既定 100 件。projectIds 指定時はその部のみ */
+export function listNotifications(
+  db: SqlDatabase,
+  limit: number = 100,
+  projectIds?: ReadonlySet<string> | null,
+): Notification[] {
+  if (projectIds) {
+    const ids = [...projectIds];
+    if (ids.length === 0) return [];
+    const ph = ids.map(() => "?").join(", ");
+    const rows = db.prepare(
+      `SELECT ${NOTIF_COLS} FROM notifications WHERE project_id IN (${ph}) ORDER BY created_at DESC, id DESC LIMIT ?`,
+    ).all(...ids, limit) as unknown as NotifRow[];
+    return rows.map(toNotification);
+  }
   const rows = db.prepare(
     `SELECT ${NOTIF_COLS} FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?`,
   ).all(limit) as unknown as NotifRow[];

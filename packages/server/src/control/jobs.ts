@@ -1,5 +1,4 @@
 // ジョブの受付・振り分け・終了・再試行・緊急・付け替えと指標（DESIGN-D4 §7）
-import type { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import { DelegationResult as DelegationResultSchema, FIXED, Job as JobSchema, Metrics as MetricsSchema } from "@ringi/core";
 import type { DelegateInput, DelegateOutput, JobStatus, WorkerStatus } from "@ringi/core";
@@ -10,21 +9,22 @@ import { resolveDelegation } from "../delegation/resolve.ts";
 import { estimateEtaS, nextToStart, orderQueue } from "../queue/order.ts";
 import type { QueuedJob } from "../queue/order.ts";
 import type { EventBus } from "./bus.ts";
-import type { ConfigStore } from "./config-store.ts";
+import type { ConfigCore } from "./config-core.ts";
 import { PlaneError, ToolError } from "./errors.ts";
 import { recordNotification } from "./notifications.ts";
 import { jobPrompt } from "./prompts.ts";
 import type { ExecutorCommand, JobOutcome } from "./plane.ts";
+import type { SqlDatabase } from "./sql.ts";
 
 type Job = z.infer<typeof JobSchema>;
 type DelegationResult = z.infer<typeof DelegationResultSchema>;
 type Metrics = z.infer<typeof MetricsSchema>;
 
 export interface JobDeps {
-  db: DatabaseSync;
+  db: SqlDatabase;
   clock: Clock;
   bus: EventBus;
-  config: ConfigStore;
+  config: ConfigCore;
 }
 
 interface QueueRow {
@@ -41,7 +41,7 @@ function toQueued(r: QueueRow): QueuedJob {
 }
 
 /** そのワーカーの done / failed の直近20件の平均所要秒。実績がなければ 300 */
-export function avgDurationS(db: DatabaseSync, worker: string): number {
+export function avgDurationS(db: SqlDatabase, worker: string): number {
   const rows = db.prepare(
     "SELECT started_at, finished_at FROM jobs" +
       " WHERE worker = ? AND status IN ('done', 'failed')" +
@@ -54,7 +54,7 @@ export function avgDurationS(db: DatabaseSync, worker: string): number {
   return sum / rows.length;
 }
 
-export function workerCounts(db: DatabaseSync, worker: string): { queued: number; running: number } {
+export function workerCounts(db: SqlDatabase, worker: string): { queued: number; running: number } {
   const queued = (db.prepare("SELECT count(*) AS n FROM jobs WHERE worker = ? AND status = 'queued'")
     .get(worker) as { n: number }).n;
   const running = (db.prepare("SELECT count(*) AS n FROM jobs WHERE worker = ? AND status = 'running'")
@@ -63,7 +63,7 @@ export function workerCounts(db: DatabaseSync, worker: string): { queued: number
 }
 
 /** いまそのワーカーに積んだ場合の待ち見込み。ワーカーが設定になければ 0 */
-export function workerEtaS(db: DatabaseSync, config: ConfigStore, worker: string): number {
+export function workerEtaS(db: SqlDatabase, config: ConfigCore, worker: string): number {
   const def = config.workers()[worker];
   if (!def) return 0;
   const c = workerCounts(db, worker);
@@ -71,7 +71,7 @@ export function workerEtaS(db: DatabaseSync, config: ConfigStore, worker: string
 }
 
 /** queued のジョブのキュー位置（0 始まり）。queued でなければ undefined */
-export function queuePosition(db: DatabaseSync, jobId: string): number | undefined {
+export function queuePosition(db: SqlDatabase, jobId: string): number | undefined {
   const self = db.prepare("SELECT worker, status FROM jobs WHERE id = ?").get(jobId) as
     | { worker: string; status: JobStatus }
     | undefined;
@@ -247,7 +247,7 @@ export function finishJob(
 
 // ── 社長の操作（§7.4）───────────────────────────────────
 
-function requireQueued(db: DatabaseSync, jobId: string): { project_id: string; worker: string } {
+function requireQueued(db: SqlDatabase, jobId: string): { project_id: string; worker: string } {
   const row = db.prepare("SELECT project_id, worker, status FROM jobs WHERE id = ?").get(jobId) as
     | { project_id: string; worker: string; status: JobStatus }
     | undefined;
@@ -272,7 +272,7 @@ export function reassignJob(d: JobDeps, jobId: string, worker: string): void {
 
 // ── 読み出し ────────────────────────────────────────────
 
-export function listJobs(db: DatabaseSync, q: { worker?: string; status?: JobStatus }): Job[] {
+export function listJobs(db: SqlDatabase, q: { worker?: string; status?: JobStatus }): Job[] {
   const where: string[] = [];
   const params: string[] = [];
   if (q.worker !== undefined) { where.push("worker = ?"); params.push(q.worker); }
@@ -311,7 +311,7 @@ export function listJobs(db: DatabaseSync, q: { worker?: string; status?: JobSta
   });
 }
 
-export function getDelegation(db: DatabaseSync, projectId: string, jobIds: string[]): DelegationResult[] {
+export function getDelegation(db: SqlDatabase, projectId: string, jobIds: string[]): DelegationResult[] {
   const out: DelegationResult[] = [];
   for (const id of jobIds) {
     const r = db.prepare(
@@ -348,7 +348,7 @@ export function getDelegation(db: DatabaseSync, projectId: string, jobIds: strin
   return out;
 }
 
-export function listWorkers(db: DatabaseSync, config: ConfigStore): WorkerStatus[] {
+export function listWorkers(db: SqlDatabase, config: ConfigCore): WorkerStatus[] {
   const defs = config.workers();
   const out: WorkerStatus[] = [];
   for (const id of Object.keys(defs).sort()) {
@@ -364,7 +364,7 @@ export function listWorkers(db: DatabaseSync, config: ConfigStore): WorkerStatus
   return out;
 }
 
-export function metrics(db: DatabaseSync): Metrics {
+export function metrics(db: SqlDatabase): Metrics {
   // node:sqlite の行は null プロトタイプなので普通のオブジェクトに写す
   const daily = (db.prepare("SELECT date, decisions, active_projects FROM daily_metrics").all() as {
     date: string; decisions: number; active_projects: number;
