@@ -74,7 +74,7 @@ function build(spec: RunSpec): CommandLine {
   // 権限は専用のエージェントに書く。最上位の permission はグローバルの設定とキーごとに重なり、順が崩れる（ADR-053）
   const args = ["run", "--format", "json", "-m", spec.model, "--agent", "ringi"];
   if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
-  args.push("--dir", spec.cwd, spec.prompt);
+  args.push(spec.prompt);
   const permission: Record<string, unknown> = { webfetch: "deny" };
   if (spec.permissions.mode === "read_only") {
     permission.edit = "deny";

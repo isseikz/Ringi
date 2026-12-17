@@ -437,7 +437,7 @@ export class EventBus {
 | build | claude | agy | opencode |
 | --- | --- | --- | --- |
 | cmd | `claude` | `agy` | `opencode` |
-| 新規 | `-p <prompt> --output-format stream-json --verbose --model <m>` | `-p <prompt> --output-format stream-json --model <m>` | `run --format json -m <m> --dir <cwd> <prompt>` |
+| 新規 | `-p <prompt> --output-format stream-json --verbose --model <m>` | `-p <prompt> --output-format stream-json --model <m>` | `run --format json -m <m> <prompt>` |
 | 再開 | `--resume <id>` | `--conversation <id>` | `--session <id>` |
 | 権限 | `--allowedTools <カンマ区切り> --disallowedTools Task` | `<cwd>/.agents/settings.json` の `permissions.allow`（※要実機確認） | `runDir/opencode.json` の `agent.ringi.permission`（edit・bash。`--agent ringi`、ADR-053）。`compaction.auto: true`（ADR-054）。env `OPENCODE_CONFIG` で渡す（※要実機確認） |
 | MCP | `runDir/mcp.json` を書き `--mcp-config <path> --strict-mcp-config`。中身 `{ mcpServers: { ringi: { type: "http", url, headers: { Authorization: "Bearer <token>" } } } }`。許可に `mcp__ringi` | `<cwd>/.agents/mcp_config.json` に `{ mcpServers: { ringi: { serverUrl, headers } } }`。許可に `mcp(ringi/*)` | 使わない（ワーカー専用） |

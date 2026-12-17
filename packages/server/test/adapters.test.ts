@@ -296,7 +296,7 @@ test("opencode build: 新規・write_scoped・推論先ありは args 完全一�
     inferenceBaseUrl: "http://127.0.0.1:9000/v1",
   }));
   assert.equal(cl.cmd, "opencode");
-  assert.deepEqual(cl.args, ["run", "--format", "json", "-m", "strata/qwen", "--agent", "ringi", "--dir", "/work/repo", "PROMPT"]);
+  assert.deepEqual(cl.args, ["run", "--format", "json", "-m", "strata/qwen", "--agent", "ringi", "PROMPT"]);
   assert.deepEqual(cl.env, { OPENCODE_CONFIG: "/tmp/ringi-run/opencode.json" });
   assert.equal(cl.files.length, 1);
   const f = cl.files[0]!;
@@ -316,7 +316,7 @@ test("opencode build: 新規・write_scoped・推論先ありは args 完全一�
 });
 
 // T16 ケース2: 再開・read_only は --agent ringi と --session が並びどおり入り、agent.ringi.permission.bash は deny
-test("opencode build: 再開・read_only は args が run --format json -m <model> --agent ringi --session ses_1 --dir <cwd> <prompt>。agent.ringi.permission.bash は deny", () => {
+test("opencode build: 再開・read_only は args が run --format json -m <model> --agent ringi --session ses_1 <prompt>。agent.ringi.permission.bash は deny", () => {
   const cl = ADAPTERS.opencode.build(specOf({
     resumeSessionId: "ses_1",
     permissions: { mode: "read_only", writePaths: [], allowTools: [], allowRingiMcp: false },
@@ -325,7 +325,7 @@ test("opencode build: 再開・read_only は args が run --format json -m <mode
     "run", "--format", "json", "-m", "test-model",
     "--agent", "ringi",
     "--session", "ses_1",
-    "--dir", "/work/repo", "PROMPT",
+    "PROMPT",
   ]);
   assert.equal(cl.files.length, 1);
   const f = cl.files[0]!;
@@ -343,7 +343,7 @@ test("opencode build: 再開・read_only は --session があり agent.ringi.per
     "run", "--format", "json", "-m", "test-model",
     "--agent", "ringi",
     "--session", "sess-xyz",
-    "--dir", "/work/repo", "PROMPT",
+    "PROMPT",
   ]);
   assert.equal(cl.files.length, 1);
   const f = cl.files[0]!;
