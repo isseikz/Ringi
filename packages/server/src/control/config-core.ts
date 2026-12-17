@@ -40,7 +40,8 @@ export const DEFAULT_KINDS: Record<string, KindDef> = {
 };
 
 export const DEFAULT_WORKERS: Record<string, WorkerDef> = {
-  "local-qwen": { runner: "opencode", model: "strata/qwen3.8-flash-next", max_parallel: 1, billing: "internal" },
+  "local-qwen": { runner: "opencode", model: "strata/qwen3.8-flash-next-iq3_s", max_parallel: 1, billing: "internal" },
+  haiku: { runner: "claude", model: "haiku", max_parallel: 3, billing: "contractor" },
 };
 
 export interface ConfigPersistHook {

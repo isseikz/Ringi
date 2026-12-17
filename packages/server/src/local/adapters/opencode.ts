@@ -61,8 +61,16 @@ function parseLine(line: string, ctx: ParseContext): RunEvent[] {
       return events;
     }
     case "error": {
-      const message = part && typeof part.message === "string" ? part.message : "opencode error";
-      events.push({ ...baseFields(ctx), type: "error", class: "other", message });
+      const errObj = obj.error as Record<string, unknown> | undefined;
+      const errData = errObj?.data as Record<string, unknown> | undefined;
+      const message =
+        (part && typeof part.message === "string" && part.message) ||
+        (errData && typeof errData.message === "string" && errData.message) ||
+        (errObj && typeof errObj.message === "string" && errObj.message) ||
+        (typeof obj.message === "string" && obj.message) ||
+        (errObj && typeof errObj.name === "string" && errObj.name) ||
+        "opencode error";
+      events.push({ ...baseFields(ctx), type: "error", class: "other", message: cut(message, 1000) });
       return events;
     }
     default:

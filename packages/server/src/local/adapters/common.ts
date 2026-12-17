@@ -75,5 +75,13 @@ export function classifyCommon(exitCode: number | null, stderrTail: string, even
   if (cls === "auth") return { kind: "auth" };
   const lines = stderrTail.split("\n").filter((l) => l.trim() !== "");
   const last = lines.length > 0 ? lines[lines.length - 1]! : undefined;
-  return { kind: "crash", message: last ?? `exit ${exitCode}` };
+  let eventErr: string | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === "error" && e.message.trim() !== "") {
+      eventErr = e.message;
+      break;
+    }
+  }
+  return { kind: "crash", message: last ?? eventErr ?? `exit ${exitCode}` };
 }

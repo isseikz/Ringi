@@ -256,8 +256,10 @@ export class LocalExecutor implements Executor {
       if (pathEnv !== undefined) cl.env = { ...cl.env, PATH: pathEnv };
 
       const events: RunEvent[] = [];
+      let stdoutTail = "";
       const ctx = this.makeCtx(projectId, { jobId }, worker.model);
       const { handle, finished } = this.spawn(cl, wtPath, (line) => {
+        if (line.trim() !== "") stdoutTail = (stdoutTail + "\n" + line).slice(-1000);
         const evs = adapter.parseLine(line, ctx);
         if (evs.length > 0) {
           events.push(...evs);
@@ -270,7 +272,9 @@ export class LocalExecutor implements Executor {
       this.jobs.delete(jobId);
       // cancel 済みなら jobFinished を報告しない
       if (!this.cancelledJobs.delete(jobId)) {
-        outcome = await this.finishJob(cmd, adapter, wtPath, base, branch, events, code, stderr, pathEnv);
+        const hasErrEvent = events.some((e) => e.type === "error");
+        const diagTail = stderr.trim() !== "" ? stderr : (!hasErrEvent && code !== 0 ? stdoutTail : "");
+        outcome = await this.finishJob(cmd, adapter, wtPath, base, branch, events, code, diagTail, pathEnv);
       }
     } catch (e) {
       outcome = { ok: false, failure: "crash", message: e instanceof Error ? e.message : String(e) };

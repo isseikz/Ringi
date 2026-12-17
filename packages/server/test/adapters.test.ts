@@ -192,6 +192,15 @@ test("classifyCommon: exit 2 で stderr 空 → crash（message exit 2）", () =
   assert.deepEqual(classifyCommon(2, "", []), { kind: "crash", message: "exit 2" });
 });
 
+test("classifyCommon: exit 1 で stderr 空でも error イベントがあればその message を crash に使う", () => {
+  const ctx = makeCtx();
+  const evs = ADAPTERS.opencode.parseLine(
+    JSON.stringify({ type: "error", error: { name: "ProviderModelNotFoundError", data: { message: "Model not found: strata/qwen" } } }),
+    ctx,
+  );
+  assert.deepEqual(classifyCommon(1, "", evs), { kind: "crash", message: "Model not found: strata/qwen" });
+});
+
 // ケース10
 test("parseResetsIn: Resets in の h / m / s 表記を now に足す。該当なしは undefined", () => {
   assert.equal(parseResetsIn("Resets in 2h", START), "2026-10-18T11:00:00.000Z");
